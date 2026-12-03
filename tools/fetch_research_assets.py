@@ -9,6 +9,25 @@ from mujoco_playground._src import mjx_env
 REPOSITORY = "https://github.com/google-deepmind/mujoco_menagerie.git"
 
 
+def ensure_assets(destination, robots):
+    """Fetch or extend only the official pinned sparse asset checkout."""
+    destination = Path(destination)
+    commit = mjx_env.MENAGERIE_COMMIT_SHA
+    if not destination.exists():
+        main(["--destination", str(destination), "--run"])
+    prefix = ["git", "-C", str(destination)]
+    actual = subprocess.check_output([*prefix, "rev-parse", "HEAD"], text=True).strip()
+    origin = subprocess.check_output(
+        [*prefix, "remote", "get-url", "origin"], text=True
+    ).strip()
+    if actual != commit or origin != REPOSITORY:
+        raise ValueError("Asset checkout must match official Menagerie origin and pin")
+    if any(not (destination / robot / "assets").is_dir() for robot in robots):
+        subprocess.run([*prefix, "sparse-checkout", "add", *robots], check=True)
+    if any(not (destination / robot / "assets").is_dir() for robot in robots):
+        raise FileNotFoundError("Required pinned robot meshes are missing")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

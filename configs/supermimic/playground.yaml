@@ -1,0 +1,22 @@
+defaults:
+  - default
+# Development model settings: tune before a final comparison campaign.
+num_envs: 256
+holdout_envs: 32
+collect_steps: 40
+iterations: 97657
+replay_steps: 256
+window_steps: 4
+horizon_steps: 12
+batch_size: 256
+actor_widths: [512, 256, 128]
+critic_widths: [512, 256, 128]
+model_widths: [512, 512, 512]
+learning_rate: 0.0003
+reward_scale: 1.0
+entropy_coefficient: 0.01
+evaluation_interval: 977
+checkpoint_interval: 977
+evaluation:
+  episodes: 128
+  seed_start: 2000000

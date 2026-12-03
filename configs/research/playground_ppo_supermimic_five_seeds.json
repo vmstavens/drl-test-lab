@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "project_root": "../..",
+  "output_root": "../../runs/research/playground_ppo_supermimic",
+  "workflow": "workflows.train_playground_ppo",
+  "overrides": [
+    "--config-name=train_playground_ppo_supermimic",
+    "runtime.device=cuda",
+    "continuation.run=null"
+  ],
+  "axes": {
+    "seed": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ]
+  }
+}

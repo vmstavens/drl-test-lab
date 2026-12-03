@@ -1,0 +1,10 @@
+defaults:
+  - train_supermimic_playground
+  - _self_
+# Qualify the corrected model before committing to a convergence experiment.
+model_based:
+  max_elapsed_seconds: 600
+  max_iterations: 10000
+hydra:
+  run:
+    dir: ${runtime.runs_root}/supermimic_stability/${now:%Y-%m-%d}/${now:%H-%M-%S}

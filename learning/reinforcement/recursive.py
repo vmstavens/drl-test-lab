@@ -197,7 +197,10 @@ def run_learning(
     return state, accepted
 
 
-def train_recursive(config, output_dir):
+def train_recursive(config, output_dir, *, phase2_settings=None):
+    phase2_enabled = config["runtime"].get("phase2_after_each_stage", False)
+    if phase2_enabled and not phase2_settings:
+        raise ValueError("Automatic phase two requires the separate RMA recipe")
     if not config["il"]["checkpoint"]:
         raise ValueError("Supply il.checkpoint from the matching DP training workflow")
     levels = config["recursive"]["levels"]
@@ -350,3 +353,27 @@ def train_recursive(config, output_dir):
         finally:
             writer.close()
             task.close()
+        if phase2_enabled:
+            from learning.reinforcement.rma import Phase2AcceptanceError, train_phase2
+
+            phase2_dir = directory / "phase2"
+            phase2_dir.mkdir()
+            phase2_config = copy.deepcopy(stage)
+            phase2_config["stage"] = "train_recursive_rma_phase2"
+            phase2_config["phase1_job"] = str(directory.resolve())
+            phase2_config["rma"] = copy.deepcopy(phase2_settings)
+            phase2_config["rma"]["phase1_stage"] = None
+            (phase2_dir / "resolved_config.json").write_text(
+                json.dumps(phase2_config, indent=2)
+            )
+            try:
+                train_phase2(phase2_config, phase2_dir)
+                phase2_accepted = True
+            except Phase2AcceptanceError:
+                phase2_accepted = False
+                print(
+                    f"Phase two did not pass its student gate: {phase2_dir}", flush=True
+                )
+            summary["phase2"] = {"accepted": phase2_accepted, "directory": "phase2"}
+            (directory / "summary.json").write_text(json.dumps(summary, indent=2))
+            (output_dir / "summary.json").write_text(json.dumps(records, indent=2))

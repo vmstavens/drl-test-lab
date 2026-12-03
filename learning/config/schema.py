@@ -40,7 +40,7 @@ class CollectorConfig:
     controller: str = MISSING
     episodes: int = 10
     max_steps: int = 1000
-    batch_size: int = 16
+    batch_size: int = 256
 
 
 @dataclass
@@ -181,6 +181,7 @@ class NotificationConfig:
 
 @dataclass
 class RuntimeConfig:
+    phase2_after_each_stage: bool = False
     device: str = "cpu"
     data_root: str = "data"
     runs_root: str = "runs"

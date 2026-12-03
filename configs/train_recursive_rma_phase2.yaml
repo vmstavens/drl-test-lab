@@ -4,6 +4,7 @@ defaults:
 stage: train_recursive_rma_phase2
 phase1_job: null
 rma:
+  phase1_stage: null
   probabilities: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
   num_envs: 64
   history_length: 10

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "project_root": "../..",
+  "output_root": "../../runs/research/playground_ppo",
+  "workflow": "workflows.train_playground_ppo",
+  "overrides": [
+    "--config-name=train_playground_ppo_pilot",
+    "runtime.device=cuda"
+  ],
+  "axes": {
+    "seed": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ]
+  }
+}

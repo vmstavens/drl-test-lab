@@ -224,10 +224,12 @@ def test_training_resume_preserves_evaluation_schedule_without_repeating_warmup(
     )  # initial fixture step intentionally had no update
 
 
+@pytest.mark.parametrize("phase2_enabled", [False, True])
 def test_recursive_handoff_uses_accepted_parent_and_carries_successful_replay(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, phase2_enabled
 ):
     import learning.reinforcement.recursive as module
+    import learning.reinforcement.rma as rma
 
     config = small_config()
     config["il"]["checkpoint"] = "fixture-only.pkl"
@@ -237,6 +239,20 @@ def test_recursive_handoff_uses_accepted_parent_and_carries_successful_replay(
         minimum_transitions=4, interval_transitions=4
     )
     config["rl"]["handoff"].update(episodes=4, minimum_successes=1)
+    config["runtime"]["phase2_after_each_stage"] = phase2_enabled
+    phase2_calls = []
+
+    def phase2(phase2_config, output):
+        stage = output.parent
+        assert json.loads((stage / "summary.json").read_text())["accepted"]
+        assert phase2_config["phase1_job"] == str(stage.resolve())
+        assert phase2_config["rma"]["phase1_stage"] is None
+        assert phase2_config["rma"]["probabilities"] == [0.0, 1.0]
+        phase2_calls.append(stage.name)
+        if stage.name == "stage_000":
+            raise rma.Phase2AcceptanceError("student gate failed")
+
+    monkeypatch.setattr(rma, "train_phase2", phase2)
     width = 4 + 2 + 2
     observations = np.zeros((2, width), np.float32)
     following = observations.copy()
@@ -275,19 +291,48 @@ def test_recursive_handoff_uses_accepted_parent_and_carries_successful_replay(
             [path],
         ),
     )
-    module.train_recursive(config, tmp_path)
+    module.train_recursive(
+        config, tmp_path, phase2_settings={"probabilities": [0.0, 1.0]}
+    )
     first = json.loads((tmp_path / "stage_000/summary.json").read_text())
     second = json.loads((tmp_path / "stage_001/summary.json").read_text())
     assert first["accepted"] and second["accepted"]
-    assert (
-        second["transitions"] == 0
-    )  # full initial learner gate accepted the inherited actor
+    if phase2_enabled:
+        assert phase2_calls == ["stage_000", "stage_001"]
+        assert first["phase2"]["accepted"] is False
+        assert second["phase2"]["accepted"] is True
+        assert (tmp_path / "stage_000/phase2/resolved_config.json").is_file()
+    else:
+        assert phase2_calls == []
+        assert "phase2" not in first
+    assert second["transitions"] == 0  # inherited actor passed its learner gate
     with np.load(tmp_path / "stage_001/reference_replay.npz") as data:
         assert len(data["reward"]) == 4
     parent = json.loads((tmp_path / "stage_001/reference.json").read_text())[
         "parent_stage"
     ]
     assert parent == str((tmp_path / "stage_000").resolve())
+
+
+def test_phase2_stage_selection_requires_an_accepted_learner(tmp_path):
+    from learning.reinforcement.rma import load_phase1, phase1_source
+
+    config = compose_workflow("train_recursive_rma_phase2")
+    config["phase1_job"] = str(tmp_path)
+    config["rma"]["phase1_stage"] = 3
+    stage = tmp_path / "stage_003"
+    stage.mkdir()
+    (stage / "summary.json").write_text(json.dumps({"accepted": False}))
+    assert phase1_source(config) == stage
+    with pytest.raises(ValueError, match="accepted phase-one learner"):
+        load_phase1(phase1_source(config))
+    for invalid in (-1, 1.5, True, "3"):
+        config["rma"]["phase1_stage"] = invalid
+        with pytest.raises(ValueError, match="nonnegative stage index"):
+            phase1_source(config)
+    config["rma"]["phase1_stage"] = None
+    config["phase1_job"] = str(stage)
+    assert phase1_source(config) == stage
 
 
 def test_phase2_trains_adapter_only_and_reloads_student_with_executed_feedback(
@@ -298,8 +343,8 @@ def test_phase2_trains_adapter_only_and_reloads_student_with_executed_feedback(
     import learning.reinforcement.rma as module
     from learning.policies.research import load_rma_policy
 
-    source, output = tmp_path / "phase1", tmp_path / "phase2"
-    source.mkdir()
+    source, output = tmp_path / "phase1" / "stage_003", tmp_path / "phase2"
+    source.mkdir(parents=True)
     output.mkdir()
     state = learner.initialize()
     learner.config["task"]["env"]["domain_level"] = 0.5
@@ -307,7 +352,8 @@ def test_phase2_trains_adapter_only_and_reloads_student_with_executed_feedback(
     (source / "summary.json").write_text(json.dumps({"accepted": True}))
     original = (source / "accepted_actor.flax").read_bytes()
     config = compose_workflow("train_recursive_rma_phase2")
-    config["phase1_job"] = str(source)
+    config["phase1_job"] = str(source.parent)
+    config["rma"]["phase1_stage"] = 3
     config["rma"].update(
         probabilities=[0.0, 1.0],
         num_envs=2,
@@ -321,6 +367,7 @@ def test_phase2_trains_adapter_only_and_reloads_student_with_executed_feedback(
 
     def evaluate(trainer, frozen, adaptation, params, settings):
         assert flax.serialization.to_bytes(frozen) == original
+        assert trainer.config["task"]["env"]["domain_level"] == 0.5
         return dict(
             episodes=2,
             success_rate=1.0,

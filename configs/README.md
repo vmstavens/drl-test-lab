@@ -22,6 +22,15 @@ These commands only compose and validate configuration by default. Supply
 `runtime.dry_run=false` to execute. DP must be trained before supplying
 `il.checkpoint=.../models/final_model.pkl`. RMA requires
 `phase1_job=.../stage_020` (or another accepted stage).
+Alternatively use `phase1_job=.../recursive rma.phase1_stage=10` to select
+`stage_010` within that run. Phase two remains a separate workflow and requires
+an accepted learner, including for an intermediate stage.
+Expert collection uses `collector.batch_size=256`, limited to the requested
+`collector.episodes` (64 by default). Both the batch and the reset-state cache
+for all episodes affect memory use; tune them for the task and device.
+`runtime.phase2_after_each_stage=true` on the recursive launcher automatically
+runs the phase-two recipe after every accepted stage, using the settings in
+`train_recursive_rma_phase2.yaml`.
 
 `runtime.device=cpu` selects CPU learning; `runtime.device=cuda` selects the
 manually installed JAX GPU backend. Do not let an automatic sync replace GPU

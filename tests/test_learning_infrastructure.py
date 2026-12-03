@@ -67,6 +67,29 @@ def test_legacy_launcher_alias_uses_the_single_canonical_recipe():
     assert canonical["il"]["checkpoint"] is None
 
 
+def test_recursive_launcher_loads_separate_phase2_recipe(tmp_path, monkeypatch):
+    import workflows.train_recursive_drlr_rma as launcher
+
+    captured = {}
+
+    def train(config, output_dir, *, phase2_settings):
+        captured.update(config=config, output_dir=output_dir, rma=phase2_settings)
+
+    monkeypatch.setattr(launcher, "train_recursive", train)
+    register_configs()
+    with initialize_config_dir(
+        version_base="1.3", config_dir=str(CONFIG_DIR.resolve())
+    ):
+        config = compose(
+            config_name="train_recursive_drlr_rma",
+            overrides=["runtime.phase2_after_each_stage=true"],
+        )
+        launcher.run_recursive(resolved_mapping(config), tmp_path)
+    assert captured["output_dir"] == tmp_path
+    assert captured["rma"]["evaluation_episodes"] == 512
+    assert captured["rma"]["probabilities"][-1] == 1.0
+
+
 def test_command_line_override_is_type_checked() -> None:
     with pytest.raises(ConfigCompositionException):
         compose_workflow("train_drlr2", ["rl.batch_size=not_an_integer"])

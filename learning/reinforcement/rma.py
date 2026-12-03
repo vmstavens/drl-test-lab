@@ -16,6 +16,10 @@ from learning.reinforcement.drlr2 import Trainer
 from learning.reinforcement.task import Task
 
 
+class Phase2AcceptanceError(RuntimeError):
+    """The history student did not pass its independent evaluation gate."""
+
+
 def load_phase1(directory):
     directory = Path(directory)
     if not json.loads((directory / "summary.json").read_text())["accepted"]:
@@ -131,10 +135,21 @@ def evaluate_student(trainer, frozen, adaptation, params, settings):
     )
 
 
-def train_phase2(config, output_dir):
+def phase1_source(config):
+    """Select an accepted stage directly or by index within a recursive run."""
     if not config["phase1_job"]:
-        raise ValueError("Supply phase1_job pointing to an accepted recursive stage")
-    trainer, frozen = load_phase1(config["phase1_job"])
+        raise ValueError("Supply phase1_job pointing to an accepted stage or run")
+    source = Path(config["phase1_job"])
+    index = config["rma"].get("phase1_stage")
+    if index is not None:
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise ValueError("rma.phase1_stage must be a nonnegative stage index")
+        source = source / f"stage_{index:03d}"
+    return source
+
+
+def train_phase2(config, output_dir):
+    trainer, frozen = load_phase1(phase1_source(config))
     settings = config["rma"]
     if not settings["probabilities"] or settings["probabilities"][-1] != 1.0:
         raise ValueError("DAgger must end with student-only collection")
@@ -301,7 +316,7 @@ def train_phase2(config, output_dir):
             )
         )
         if not accepted:
-            raise RuntimeError(
+            raise Phase2AcceptanceError(
                 "History-adapted learner failed its held-out acceptance gate"
             )
     finally:

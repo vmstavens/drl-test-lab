@@ -248,3 +248,838 @@ learner's recovery remains intact. Full-budget learning campaigns, contact-regim
 analysis, shared frozen-model comparisons, richer observation history, motion-data
 scaling and real hardware transfer remain experiments to perform after these
 implementation checks. Do not infer their outcomes from passing tests.
+
+## Live training curves
+
+New runs write TensorBoard scalars under their run's `tensorboard/` directory.
+Start a separate server to keep the dashboard available after training ends:
+
+```bash
+uv run --no-sync tensorboard --logdir runs --host 127.0.0.1 --port 6006
+```
+
+Open http://localhost:6006. Scalars use collected simulator transitions as the
+step axis. Evaluation success and return appear only at evaluation intervals;
+losses and budget/timing counters update every iteration. Nested model diagnostics
+are included when available. Enable automatic reload in TensorBoard settings.
+
+For runs started before TensorBoard logging was added, import their JSON metrics
+and follow subsequent writes in another terminal:
+
+```bash
+uv run --no-sync python -m tools.watch_training runs/YOUR_RUN --follow
+```
+
+This backfills existing records, then tails complete JSON lines without restarting
+training. Ctrl-C stops the watcher; imported curves remain available. Omit
+`--follow` for a finished run. Imports require a fresh output directory to avoid
+duplicate points; use `--output` to choose another directory if reimporting.
+Imported events have import timestamps; use the logged `elapsed_seconds` scalar
+for original training duration rather than TensorBoard's wall-time axis.
+
+## Official Playground PPO reference
+
+`workflows.train_playground_ppo` is a separate upstream reference experiment. It
+calls installed Brax PPO with Playground's `wrap_for_brax_training` and unchanged
+`LeapCubeReorient`, using the installed official 200M-step preset. This is the
+training path used by the [official manipulation notebook](https://github.com/google-deepmind/mujoco_playground/blob/main/learning/notebooks/manipulation.ipynb).
+It does not use the custom `ppo_sim` implementation or the fixed-goal hand variant.
+
+```bash
+# Preview; no simulation/training or downloads.
+uv run --no-sync python -m workflows.train_playground_ppo
+
+# Train the official reference on GPU, with seed 1 as in the notebook.
+JAX_DEFAULT_MATMUL_PRECISION=highest uv run --no-sync python \
+  -m workflows.train_playground_ppo \
+  runtime.device=cuda runtime.dry_run=false
+```
+
+Fetch assets first with `tools.fetch_research_assets --run` if needed. The loader
+only redirects the upstream asset lookup to the existing local meshes during
+construction. It does not change rewards, observations, actuator logic, goal
+updates, success counters, or randomization. The default uses Warp; select
+`task.impl=jax` for the MJX JAX implementation. No additional domain randomization
+is enabled, matching the notebook's training call. Brax chooses device placement;
+the launcher rejects a backend inconsistent with `runtime.device`.
+
+The explicit recipe is in `configs/train_playground_ppo.yaml`: 8192 environments,
+40-step unrolls, 32 minibatches, four update passes, normalized observations,
+512/256/128 actor and critic layers, and a privileged critic. Tests compare the
+preset with the installed Playground version. `reference_config.json` records
+upstream environment settings, package versions and source hashes. Brax may round
+the requested transition budget up to complete training batches. Logging occurs
+approximately every million transitions and evaluations at the upstream schedule.
+
+TensorBoard reads `runs/` as before. Track `eval/episode_reward` and upstream
+success-related episode metrics, plus training losses. These are upstream metrics,
+not the fixed-goal task's binary success rate. Finishing the budget is not a
+success gate; `summary.json` records budget completion without claiming convergence.
+
+Native Brax checkpoints (including network configuration and normalization) are
+saved under `checkpoints/` at training evaluation epochs. Reload with
+`learning.baselines.playground_policy.load_reference_policy(run_directory, step)`,
+which returns the upstream environment and inference function. It verifies package
+versions and environment settings, rebuilds the network from the recorded recipe,
+and loads native Brax arrays. This avoids Brax 0.14.2 convenience-loader bugs with
+null initializers and serialized observation shapes. It does not convert weights.
+Use `envs.playground_baseline.upstream_clip_keyword()` around upstream environment
+stepping with the locked JAX version. These checkpoints are
+not project `policy.json` bundles and cannot be used with the project's generic
+policy viewer/evaluator. They are also not full simulator/optimizer crash recovery.
+
+This reference intentionally preserves upstream requested-action history and
+wrapper/reset behavior rather than imposing the project's executed-action
+contract. It is isolated from the project's Task-based learning and deployment
+paths; no project contract is claimed for these artifacts. The canonical
+DP/DRLR/RMA and SuperMimic contracts remain unchanged. Comparing SuperMimic to this
+reference still requires a subsequent task-alignment experiment; reward or success
+numbers from the existing fixed-goal variant are not directly comparable.
+
+The locked Brax 0.14.2 still calls `jax.device_put_replicated`, removed in locked
+JAX 0.10.2. A scoped adapter supplies JAX's documented `device_put`/`NamedSharding`
+replacement only to Brax's trainer module during training. It preserves the
+leading replica axis, restores the module binding on exit, and does not modify
+installed packages or PPO equations. This implementation compatibility adjustment
+is recorded in `reference_config.json` and regression-tested.
+The installed Playground orientation-error code also uses the removed JAX
+`clip(a_max=...)` spelling. A scoped environment-module adapter translates it to
+`clip(max=...)` with the same numerical operation. Both adapters are API-only;
+the upstream task and training equations are retained.
+
+Validation on 2026-10-29: the RTX 5090 completed a bounded 327,680-transition run
+with the full 8192-environment preset, full network sizes, 1000-step evaluation
+horizon, official optimizer settings and native checkpoint export. Only total
+training steps and evaluation count were reduced. It finished in approximately
+49 seconds including setup/compilation and evaluations. This establishes execution
+and capacity, not convergence or a full-run timing prediction. Checkpoint reload
+produced a finite 16-command policy output. A separate tiny 16-transition run
+exercised the same training/export path.
+
+## Convergence pilot and matched-task campaign
+
+Continue the completed PPO actor toward a **cumulative** one-billion-transition
+budget (the directory below is an example; select the source run explicitly):
+
+```bash
+JAX_DEFAULT_MATMUL_PRECISION=highest uv run --no-sync python \
+  -m workflows.train_playground_ppo --config-name train_playground_ppo_pilot \
+  runtime.device=cuda runtime.dry_run=false \
+  continuation.run=runs/playground_ppo/2026-10-29/11-19-07
+```
+
+Without `continuation.run`, this recipe trains a fresh seed for one billion
+transitions. Continuation restores actor, critic and observation-normalizer
+parameters from the latest numeric checkpoint, or `continuation.step=<local step>`.
+**Optimizer, simulator and RNG state restart. This is a warm start, not exact
+training recovery.** Package versions, upstream environment settings and PPO
+settings (except budgets/evaluation counts) must match. Source weights remain
+unchanged; their hash and cumulative prior transitions/time enter the new run's
+provenance. All native checkpoint directory names remain local training steps;
+metrics and selection metadata also record cumulative steps. Never mix warm-start
+pilots into independent-seed results without accounting for their source cost.
+
+The official PPO launcher defaults `XLA_PYTHON_CLIENT_MEM_FRACTION=0.5`
+before importing JAX, leaving headroom for Warp collision buffers on the 32 GiB
+GPU. An explicit environment setting takes precedence. Unlike the initial pilot
+implementation, validation reuses one compiled evaluator with policy parameters
+as dynamic inputs; it does not create another Warp-backed executable at each
+checkpoint. This changes resource management, not PPO or evaluation settings.
+After an allocation failure, use `continuation.run=<failed run directory>` to
+recover its latest saved weights toward the same cumulative target. Do not reuse
+the failed output directory. Validation selection and plateau history start anew
+in the continuation run; retain earlier run artifacts when reviewing the pilot.
+
+The pilot evaluates the deterministic policy on 128 fixed validation seeds starting
+at 2,000,000, for up to 1000 controls, about every 10M simulator transitions.
+Brax rounds intervals/budgets to complete batches. Its normal stochastic evaluation
+is also retained, with separate tags. `validation/mean_success_events`,
+`validation/five_success_rate`, `validation/drop_rate`, `validation/mean_return`
+and `validation/mean_duration_seconds` are computed before the first physical
+termination, without autoreset. Evaluation uses the actual per-step success event,
+never a sum of the cumulative success counter. Each validation saves episode rows.
+
+`plateau.json` flags less than 0.1 improvement in the best mean success-event count
+across a 100M-transition window. It is descriptive evidence for investigation,
+not a significance test, automatic stop or success certificate. A flat failed
+policy also produces a plateau. The pilot runs to its budget. Selection prioritizes
+fraction achieving five successes, then mean success events, lower drop rate and
+return. `selected_checkpoint.json` records the winning validation checkpoint;
+it may retain the source checkpoint if continuation does not improve it.
+
+After checkpoint selection is frozen, evaluate it on untouched test seeds starting
+at 4,000,000 (the earlier exploratory audit used 3,000,000):
+
+```bash
+uv run --no-sync python -m tools.evaluate_playground_checkpoint \
+  --run-dir runs/YOUR_PILOT_RUN --split test \
+  --output runs/YOUR_PILOT_RUN/frozen_test --run
+```
+
+This tool defaults to preview without `--run`, refuses to overwrite results, and
+also accepts `--manifest runs/YOUR_ALIGNED_RUN/final/policy.json` for aligned
+SuperMimic policies. `--step` explicitly selects a native local checkpoint instead
+of the saved validation selection. Do not use test results to select checkpoints.
+
+The new `task=playground_reorient contract=playground_reorient supermimic=playground`
+configuration delegates reset/step physics, observation noise, rewards, moving
+goals and controller logic to unchanged upstream `LeapCubeReorient`. Its state
+actor receives exactly the 57 upstream observation values, without an additional
+previous-action feature; the critic receives the same 128 privileged values as
+Brax. Policy outputs are bounded normalized commands delivered to the upstream
+controller. Executed-command feedback is the realized motor-target increment
+divided by 0.5; it is never assumed equal to a request at actuator limits.
+Replay keeps both values. This task's dynamics/outcome model conditions on the
+requested command because upstream rewards and command-memory features depend on
+it, while execution history uses realized feedback. Upstream delayed observation
+features are retained, while separate learner execution history resets normally.
+The original fixed-goal task and its action contracts are unchanged.
+
+The world state includes qpos/qvel, motor targets, dynamic target quaternion and
+velocity, two command-memory vectors, and the actual privileged observation
+(which includes the noisy actor observation). Dynamic goals are part of the
+predicted state, never frozen over imagined rollouts. Motor accumulation,
+command-memory updates and quaternion projection are analytic. Observation noise
+and random goal progression are approximated by the deterministic model's
+conditional mean; this is a research limitation, not an exact stochastic simulator.
+All aligned methods use the same raw actor/critic inputs and fresh evaluation.
+
+The **official Brax PPO reference** remains distinct from the **matched custom
+PPO-Sim/PPO-WM/SuperMimic optimizer comparison**. Official PPO uses running
+normalization and Brax minibatching; the three custom arms share their fixed
+input scales and implementation. Including the custom PPO-Sim control prevents
+attributing all official-versus-custom implementation differences to the world
+model. World-model settings are development presets and need tuning before final
+claims; task alignment does not establish that these methods learn.
+
+Preview five fresh seeds of official PPO and the 15 matched-method runs:
+
+```bash
+uv run --no-sync python -m tools.run_matrix configs/research/playground_ppo_five_seeds.json
+uv run --no-sync python -m tools.run_matrix configs/research/playground_matched_methods_five_seeds.json
+```
+
+Add `--run` only after the pilot/tuning stage. The matrices never warm-start one
+training seed from another. Report every seed, simulator/model transition counts,
+validation-selected test outcomes and total elapsed cost. The matched development
+budget is approximately one billion collected simulator transitions (including
+held-out model lanes); learner-only transitions are reported separately.
+
+## Brax PPO + SuperMIMIC pilot
+
+The comparable augmented pilot now uses the same Brax PPO policy/value networks,
+real rollouts, normalization, minibatches, PPO loss, Adam optimizer, evaluation
+and 1B real-transition budget as `train_playground_ppo_pilot`. Launch a fresh run:
+
+```bash
+JAX_DEFAULT_MATMUL_PRECISION=highest uv run --no-sync python \
+  -m workflows.train_playground_ppo \
+  --config-name train_playground_ppo_supermimic \
+  runtime.device=cuda runtime.dry_run=false
+```
+
+The default remains dry-run without `runtime.dry_run=false`. This is a development
+pilot, not a validated improvement or a paper-exact reproduction. Do not start the
+five-seed augmented campaign until validation performance and model diagnostics
+justify freezing these auxiliary settings. No baseline checkpoint is loaded; a
+warm-start from the trained baseline would invalidate the from-scratch budget
+comparison. Recovery from an interrupted augmented run is supported as an
+explicit warm start (see below).
+
+The installed Brax module is untouched. `learning/baselines/vendor/brax_ppo_train.py`
+is the Apache-2.0 Brax 0.14.2 training loop with optional hooks for augmentation
+state initialization, rollout extras, a post-PPO update and model sidecar saving.
+Its original source SHA256 is in the file header. With augmentation disabled,
+a regression compares its trained policy, critic and normalizer arrays exactly
+against the installed trainer. The baseline launcher still calls installed Brax.
+The auxiliary state is not mixed into native policy checkpoint arrays.
+
+After every real PPO batch, the extension inserts 512 sampled four-step windows
+into an 8192-window replay, then performs ten model updates of 256 windows. The
+model learns scaled 228-dimensional state dynamics, reward and physical terminal
+probability. Targets are captured before the outer autoreset; losses stop after
+a terminal or timeout. The last 12.5% of rollout trajectories are reserved for
+model diagnostics and excluded from model replay. These trajectories still
+participate in ordinary PPO; policy validation/test episodes remain separate.
+Requested commands drive the model because upstream control memory/reward depend
+on them; actual executed increments are recorded separately. Physics, upstream
+observations, reward, moving goals and action semantics are unchanged.
+
+After 5M real transitions, each batch also applies one auxiliary actor update
+through twelve learned steps from 256 replay starts. This maximizes discounted
+predicted rewards plus the Brax critic bootstrap with soft terminal survival.
+Model/critic parameters are frozen for that derivative, but their input
+Jacobians are retained. A separate clipped Adam optimizer updates the same actor
+at 3e-5; the ordinary Brax PPO optimizer remains at 3e-4. The auxiliary objective
+weight is 0.1. The critic is trained only by real PPO data. Imagined policy/value
+inputs are bounded to the real normalizer mean plus/minus five standard
+deviations, including fixed zero-variance channels. This prevents extreme critic
+extrapolation observed in the initial capacity check; it does not alter actual
+policy inputs or real-data normalization. Observation noise and goal evolution
+are approximated by the learned deterministic model. These are intentional
+pilot design choices, not claims of fidelity to the paper's humanoid settings.
+
+Runs are written under `runs/playground_ppo_supermimic/`. TensorBoard monitoring:
+
+```bash
+uv run --no-sync tensorboard --logdir runs/playground_ppo_supermimic \
+  --host 127.0.0.1 --port 6009 --reload_interval 5
+```
+
+Use the same `validation/*` performance tags as the baseline, and inspect
+`training/supermimic/holdout_state_loss`, `holdout_reward_loss`,
+`holdout_terminal_loss`, `actor_grad_norm`, and `rejected_actor_update` under the
+same prefix. Nonfinite augmentation metrics fail the run explicitly. The root
+`supermimic/imagined_transitions` and `supermimic/model_fit_transitions` tags give
+exact cumulative counts at each checkpoint; the analogous `training/` tags are
+epoch averages. Model-fit counts are sampled training slots, including replay
+reuse and masked sequence tails, not additional simulator transitions.
+`simulator_transitions` counts real training transitions only, as in the baseline;
+fixed validation/evaluation transitions are excluded in both methods. Total
+elapsed time and Brax training wall time include model fitting and analytic
+updates; separate stage timings are not instrumented. Final counters are also
+saved in `summary.json`.
+
+Native actor/critic/normalizer checkpoints and `selected_checkpoint.json` retain
+the existing evaluation format. `world_models/<step>.msgpack` stores learned
+model parameters, auxiliary optimizers and counters for auditing; it omits
+transient replay and is not an exact-resume artifact. Evaluate the frozen chosen
+policy with `tools.evaluate_playground_checkpoint --run-dir <run> --split test
+--episodes 128 --output <run>/held_out_test --run`, just as for PPO.
+
+### Recovering an interrupted augmented pilot
+
+Pass `continuation.run=<interrupted augmented run>` to the same launcher. It
+restores the latest native actor/critic/normalizer checkpoint plus the matching
+world-model sidecar, auxiliary optimizer states and cumulative augmentation
+counters. Model settings and versioned state/asset contracts must match exactly.
+PPO optimizer, simulator, RNG and replay restart; this is not exact resumption.
+The first 5M additional real transitions refill replay and refit the model before
+auxiliary actor updates resume. All additional real transitions count toward the
+same cumulative budget. Keep this interrupted pilot separate from fresh seed
+campaigns, and review validation selections across the source and continuation.
+
+The augmented launcher synchronizes and clears the pinned MJX Warp FFI CUDA graph
+cache before and after validation. These graphs are keyed by device buffer
+addresses and can retain collision workspaces across epochs. Clearing at host
+boundaries limits retention without changing the task or PPO equations; graphs
+are recaptured when needed. This addresses a long-run allocation failure during
+evaluation at 640M transitions, which the earlier short capacity check missed.
+
+## Active compute-efficiency pilot: learned-simulator actor–critic
+
+The earlier `train_playground_ppo_supermimic` campaign is a **hybrid ablation**:
+it retains every real-data PPO update and adds model work. It is not the
+paper-style compute-reduction experiment and should not be used to claim that
+SuperMimic's principal efficiency mechanism has been tested.
+
+The corrected entry point is:
+
+```bash
+JAX_DEFAULT_MATMUL_PRECISION=highest uv run --no-sync python \
+  -m workflows.train_supermimic_playground \
+  runtime.device=cuda runtime.dry_run=false
+```
+
+This is one fresh, bounded pilot, not a five-seed campaign. It stops at 30 minutes
+of total elapsed time (checked at iteration boundaries), or 20,000 iterations.
+The final validation, checkpoint and gradient probe can extend the time limit. Initialization,
+compilation, model fitting and diagnostics all count against that limit. It does
+not inherit the hybrid's one-billion-transition stopping rule. No convergence or
+wall-clock improvement is assumed. The default remains dry-run without the
+execution override.
+
+`learning/supermimic/playground.py` reuses the existing analytic survival-return
+and lambda-target objectives and the validated world-model/replay utilities. It
+never calls a PPO loss or the hybrid update. Every iteration collects eight
+controls from 1024 upstream environments (8192 real transitions), inserts 1024
+four-step windows into GPU replay, and fits ten batches of 512 windows. Following
+50 model-only warmup iterations, it differentiates one 1024-by-16 imagined rollout
+batch to update the actor. The critic is fitted exclusively to stopped-gradient
+lambda targets from those same imagined rollouts, with survival weighting, five
+epochs and four shuffled minibatches per epoch. Real data trains the dynamics and
+observation normalizer; it supplies no PPO actor/critic loss. Model diagnostics
+reserve the same disjoint environment lanes as the hybrid model fitter.
+
+The task physics, observations, rewards, timing, native Brax network factory,
+policy/value layer sizes and normalization, and upstream episode/autoreset
+wrappers remain the baseline's. Simulator exploration is deterministic policy
+plus external Gaussian action noise, as in the paper-style algorithm. The actor
+uses clipped Adam with beta=(0.9,0.95); the critic uses clipped Adam. Both learn at
+2e-4. The single-interface hand model, four-step fitting window, sixteen-step
+imagination, learned reward/terminal heads, deterministic approximation to noisy
+observations, and bounded imagined network inputs are explicit adaptations, not
+a reproduction of the paper's humanoid settings. World-model parameters are held
+fixed during policy differentiation; input Jacobians remain live.
+
+The first warmup produces `rollout_benchmark.json`: model and MuJoCo forward
+rollouts use identical starting states, batch sizes, horizons, zero command
+sequences and matmul precision. Cold/compile time is separated from repeated
+synchronized forward timings. This **does not include policy backward or model
+fitting**, so a rollout speedup alone is not a training speedup. Separate
+`gradient_probe.json` and `final_gradient_probe.json` files check a learned action-gradient direction against short
+physical rollouts from training states; contact-sensitive finite differences are
+a diagnostic, not a guarantee of useful policy gradients. Benchmark/probe
+simulator transitions are counted separately and their full costs enter elapsed
+time. Checkpoints retain the native evaluation-loader format.
+
+TensorBoard:
+
+```bash
+uv run --no-sync tensorboard --logdir runs/supermimic_model_based \
+  --host 127.0.0.1 --port 6011 --reload_interval 5
+```
+
+Inspect `time/collection_seconds`, `time/model_fit_seconds`,
+`time/actor_critic_seconds`, `model_based/holdout_state_mse`,
+`model_based/holdout_reward_mse`, `model_based/actor_grad_norm`,
+`model_based/critic_loss`, and the unchanged `validation/*` tags. Phase times are
+synchronized cumulative measurements including first-call compilation; explicit
+kernel compile times are also saved. Validation is every 250 iterations on the
+same 128 seeds and 1000-control horizon. Never hide model fitting or compilation
+when comparing total cost. Also compare training-only time because the original
+PPO runs include additional stochastic evaluations and different checkpoint
+cadence; a saving in evaluation overhead is not an algorithmic training speedup.
+
+The pilot records a prospective target of >=6 mean reorientations, >=90% of
+episodes with five successes, and <=10% drops, sustained for three validations.
+These are diagnostic comparison thresholds, not a universal task-solved claim.
+Check the baseline with the same criterion before claiming a time-to-target win;
+threshold crossing is only resolved at the evaluation cadence. Use validation
+for pilot decisions and freeze the recipe before held-out evaluation. Do not
+start five seeds until a pilot reaches comparable performance sooner with full
+compute accounting. Pure-loop training continuation is intentionally unsupported;
+native policy checkpoints can still be evaluated independently.
+
+### Failed pure-model pilot: diagnosis, 2026-10-29
+
+The `23-25-56` pilot was stopped at approximately 17.8 minutes, 10,220
+iterations and 83.7M simulator transitions. It did not solve reorientation.
+The selected checkpoint at iteration 4500 achieved one success in 128 validation
+episodes, zero episodes with five successes, and a 4.7% drop rate: retaining the
+cube was learned before useful alignment. The last completed validation had a
+95.3% drop rate and no successes. The first logged critic loss above 1,000 was at
+iteration 5270 (587 seconds); above 1,000,000 at 5700; above 1e12 at 7050.
+This is an unstable training run, not evidence that more budget is needed.
+
+An audit against [SuperMimic, sections 3.2–3.3 and Appendix D](https://arxiv.org/pdf/2610.28480)
+found that the survival return, fixed lambda targets, actor/critic learning
+rates and gradient clipping follow the stated method. The paper explicitly has
+**no EMA target critic**. Adding one would be an experimental stabilization,
+not a correction of a missing paper component. There are consequential departures:
+
+- The paper separates noise-free observation prediction from sampled sensor
+  noise. Our state includes noisy observations and learns their conditional
+  mean as another residual state component, with no noise sampled in imagination.
+  Redundant quantities such as joint angles, controller errors and physical
+  joint positions are predicted independently and can become inconsistent.
+- Paper equation 3 fits an unweighted squared-error critic objective. Our pure
+  loop additionally weights that loss by cumulative survival. Correcting this
+  discrepancy needs an isolated test; it is not established as the sole cause.
+- Model fitting and holdout diagnostics cover four steps, while policy updates
+  use sixteen. The paper uses eight and thirty-two respectively; longer
+  imagination itself is intentional, but it requires demonstrated rollout
+  stability. Our four-step holdout score did not establish that property.
+- The replay holds only 8192 four-step windows rather than the paper's 1000
+  steps per environment. Network sizes, model batch sizes and model learning
+  rate also differ. Their individual causal contributions remain untested.
+
+Frozen-checkpoint diagnostics replayed the same sixteen-step action sequence
+through the learned model and MuJoCo from the same physical starts, and separated
+the actor objective into reward and critic-bootstrap contributions. The probe
+also recomputed the actor gradient with its bootstrap removed, without updating
+any parameters. Imagined states violated exact observation identities and could
+produce enormous reward/value predictions despite modest short-window error.
+Clipping imagined network inputs to five standard deviations did not prevent
+the critic from assigning implausible values to those inputs. Removing the
+bootstrap substantially reduced the gradient norm at a failing checkpoint.
+These findings support a feedback loop between inaccurate imagined states and
+critic extrapolation; they do not isolate one hyperparameter as the root cause.
+
+In the archived probe with `JAX_DEFAULT_MATMUL_PRECISION=highest`:
+
+| Checkpoint iteration | Diagnostic finding |
+|---|---|
+| 4500 | Reward return -0.94, bootstrap contribution -0.69; no comparable value explosion in this sample. |
+| 7500 | Actor-gradient norm 1370.6 with bootstrap versus 10.56 without it; maximum final imagined value 124.8M. |
+| 10000 | Mean reward-only sixteen-step return 23,270.5; maximum final imagined value 453.1M. |
+
+The native task has per-step reward at most `100 + (5 + 0.5) * 0.05 = 100.275`:
+the other configured reward terms are nonpositive. With discount 0.99, even
+success on every step gives a sixteen-step return below 1,490 and an
+infinite-horizon return at most 10,027.5. The late predictions violate these
+loose upper bounds, independently of any interpretation of task convergence.
+At iteration 10000, removing the bootstrap does not remove the large gradient:
+the learned reward itself is already invalid. Fixing only critic optimization
+would therefore leave a demonstrated model failure. These sampled diagnostics
+are not an exact replay of the recorded training-gradient values.
+
+The diagnostic uses 128 fresh simulator lanes, a 64-control collection prefix,
+and separate diagnostic seeds starting at 8,000,000. It does not reconstruct
+the original training replay, which was not checkpointed. No policy is selected
+from these probes, and no held-out test episodes are used. Raw measurements and
+the standalone probe are saved under this run's `diagnosis/` directory. Outlier
+values on imagined trajectories must be interpreted together with survival
+weights; a maximum alone is not an actor's expected return.
+
+Before another training pilot:
+
+1. Introduce a versioned model contract that separates sensor noise and enforces
+   known state/observation identities, while preserving the native task used by
+   PPO and evaluation. Compute known outcome terms analytically where practical
+   and constrain learned outcome heads to physically admissible ranges.
+2. Correct the critic-loss discrepancy and expose reward returns, bootstrap
+   contributions, value/target distributions, and per-horizon model error.
+   A bootstrap-disabled run is a diagnostic ablation, not a proposed permanent
+   substitute for the critic.
+3. Qualify held-out rollouts and local gradient directions at the actual
+   imagination horizon before enabling unrestricted actor updates. Add early
+   stopping on clearly invalid model/value predictions; checking only NaN/Inf
+   lets enormous finite losses continue.
+4. Run a bounded stability ablation, then one performance pilot. Only return to
+   the five-seed time-to-target comparison after comparable task performance.
+
+These are proposed repairs, not implemented or validated remedies. Existing
+training code and checkpoints remain unchanged by this diagnosis.
+
+### Corrected V2 model and bounded stability run, 2026-10-30
+
+The repairs proposed above are now implemented for the pure model-based
+launcher. Start the next **ten-minute stability experiment** with:
+
+```bash
+JAX_DEFAULT_MATMUL_PRECISION=highest uv run --no-sync python \
+  -m workflows.train_supermimic_playground \
+  --config-name train_supermimic_playground_stability \
+  runtime.device=cuda runtime.dry_run=false
+```
+
+The default remains a dry-run without `runtime.dry_run=false`. This is a fresh
+run, with no policy or model inherited from the failed pilot. It stops at 600
+seconds, 10,000 iterations, or a stability failure. Compilation counts toward
+the limit; final evaluation/checkpointing can extend it. This command does not
+start a convergence or five-seed campaign.
+
+`envs/playground_model_v2.py` owns a version-two model contract. It extracts
+noise-free targets from native privileged observations, while collection and
+evaluation keep the original noisy observations. The imagined policy receives
+fresh joint, position and quaternion noise with the native distributions. Joint
+angle and joint-error noise share the same sample. The noisy actor observation
+also fills the first 57 entries of the critic observation, as in Playground.
+
+Controller targets and histories, normalized quaternions, finger forward
+kinematics, palm/cube relative pose, velocity transforms, and inactive
+perturbation channels are reconstructed from the model's predicted physical
+state. Known sensor identities no longer depend on independent learned
+outputs. Goal progression follows the native observation-before-goal-update
+order, with external uniform goal-velocity draws during imagination. Model fits
+condition on logged goal-velocity draws. These are surrogate predictions, not
+an assertion that an approximate learned physical state exactly reproduces
+every native sensor at every integration phase. The native simulator, deployed
+policy interface, reward, termination and baseline PPO remain unchanged.
+
+The model still learns its reward and terminal heads. Its reward is smoothly
+upper-bounded at the native maximum, 100.275, with no artificial lower bound.
+The task constructor checks the reward assumptions. Model fitting now uses
+eight-step windows at learning rate 2e-4. The critic loss is unweighted mean
+squared error against fixed lambda targets, matching paper equation 3; there
+is still no target critic. Actor gradients include sampled sensor noise and
+the frozen critic's input Jacobian.
+
+Every 25 iterations the model is tested on sixteen-step logged-action rollouts
+from collection lanes excluded from model replay. The collection length is
+therefore sixteen controls. Policy updates require three consecutive passing
+checks and at least 100 warmup iterations. Checks require normalized physical
+RMSE <=0.25, clean observation RMSE <=0.25, reward RMSE <=2, terminal BCE <=0.2,
+and maximum absolute scaled state <=100. These are declared engineering gates,
+not paper thresholds or proof of useful policy gradients. Errors at steps
+1, 4, 8 and 16 are logged separately. The finite-difference gradient probe now
+uses the full sixteen-step horizon; its sign remains a diagnostic rather than
+a reliable pass/fail statistic for contact-sensitive physics.
+
+Failure to qualify by iteration 1000 ends the run. A failed check suspends actor
+updates immediately; three consecutive failures after actor training has begun
+end it. Candidate actor/critic updates are rejected **before parameters or
+optimizer states are committed** if diagnostics are nonfinite or exceed the
+configured state, reward, value, target, loss or gradient limits. Negative-value
+and gradient/loss limits are conservative engineering limits, not mathematical
+task bounds. A rejection saves `stability_failure.json`, evaluates the retained
+policy, and records the reason in `summary.json`. Rejected imagined computation
+still counts toward timing and transition accounting.
+
+`summary.json` distinguishes passing numerical checks from having enough
+training to assess stability. `stability_passed` requires at least 100 accepted
+actor updates, current model qualification and no rejection. A budget exhausted
+mostly in model warmup is therefore not reported as a passed stability run.
+
+Inspect `model_based/qualified`, `model_based/actor_updates`,
+`model_based/rollout_*`, `model_based/reward_return`,
+`model_based/bootstrap_return`, `model_based/value_abs_max`,
+`model_based/target_abs_max`, and `model_based/updated_value_abs_max` alongside
+the native policy validation metrics. Model-only warmup is not policy learning.
+
+```bash
+uv run --no-sync tensorboard --logdir runs/supermimic_stability \
+  --host 127.0.0.1 --port 6011 --reload_interval 5
+```
+
+V1 world models are incompatible with this representation despite equal array
+dimensions. Pure-loop continuation remains unsupported; V1 native deployment
+policies can still be evaluated using their original metadata. A completed
+bounded check establishes neither convergence nor a training-time advantage.
+
+Verification: the full CPU suite passed (134 tests), followed by seven targeted
+tests including two additional regressions for V1 rejection and late-horizon
+drift. Native wrapper parity is checked for both V1 and V2. The bounded GPU
+check `runs/supermimic_v2_qualification` qualified at iteration 925 and executed
+one actor/critic update before its 300-second training limit. Its measured
+elapsed time including final checks was 316 seconds. This exercises the actual
+1024-environment, 512-wide model path but does not establish sustained stability.
+The local sixteen-step action-gradient probe still gave a negative simulator
+directional slope; gradient fidelity and task improvement remain open
+experimental questions. Do not infer learning success from the model gate.
+
+## Gated Playground difficulty sweep
+
+The implemented runner compares native Brax PPO with the learned-simulator
+analytic actor/critic on six tasks. **The SuperMimic arm performs zero PPO
+updates:** simulator collection fits the model; imagined trajectories train
+actor and critic. This replaces the earlier hybrid arm that retained all PPO
+work. The research question is total wall time to comparable real-simulator
+performance, including model fitting, compilation and validation. No speedup or
+convergence has been established for this new sweep.
+
+Run the complete gated campaign from the repository root:
+
+```bash
+uv run --no-sync python -m tools.run_playground_sweep --run
+```
+
+Omit `--run` for a side-effect-free plan. The default specification is
+`configs/research/playground_difficulty_sweep.json`. It contains all budgets,
+thresholds, seeds and model settings. The runner fetches any missing LEAP/Go1
+meshes from Playground's pinned Menagerie commit. CUDA dependencies are preserved
+with `--no-sync`.
+
+| Task | Real-transition ceiling, each method | Wall-time ceiling | Validation target |
+|---|---:|---:|---|
+| CartpoleBalance | 60M | 30 min | Mean return / 1000 >= 0.90 |
+| CartpoleSwingup | 60M | 30 min | Mean return / 1000 >= 0.85 |
+| WalkerWalk | 60M | 60 min | Mean return / 1000 >= 0.80 |
+| Go1JoystickFlatTerrain | 200M | 120 min | Survival >= 90%, planar speed RMSE <= 0.25 m/s |
+| LeapCubeRotateZAxis | 200M | 120 min | Survival >= 90%, mean signed z rotation >= 1 turn |
+| LeapCubeReorient | 1B | 120 min | Mean events >= 6, five-event rate >= 90%, drops <= 10% |
+
+These are declared experiment targets, not upstream certificates of convergence.
+Episodes last 1000 controls, except RotateZ (500). Rotation integrates signed
+native z angular velocity; it is not a count of completed orientation goals.
+Go1 commands are fixed at `[0.5, 0, 0]` m/s, m/s, rad/s, with nominal physics and
+no pushes. These tasks form a capability progression; increasing measured
+simulation cost or learning difficulty is not assumed.
+
+Each task first runs both methods on pilot seed 100. **Both pilots must meet the
+target at three consecutive validation checkpoints and pass the final test**
+before its main seeds 0–4 start. A failed pilot stops the campaign with a nonzero
+exit status and records `status.json`. Main runs that exhaust their budget are
+retained as censored outcomes; they do not acquire a speedup ratio. A complete
+campaign contains 12 pilots plus 60 main runs, executed sequentially on one GPU.
+The wall-time limits are checked at training/evaluation boundaries; an in-flight
+compilation, training epoch or final test can extend elapsed time past the limit.
+The corrected scheduler rounds transition ceilings down to a complete common
+batch and never intentionally exceeds them. Evaluation checkpoints use the same
+common-batch alignment for both methods; the resolved counts are printed before
+launch and saved in each job's `contract.json` and `summary.json`.
+
+Validation uses 128 fixed seeds starting at 2,000,000; final testing uses 128
+seeds starting at 4,000,000. The final test loads the selected serialized policy
+and never selects checkpoints. Both methods use the same task, horizon, reward,
+network architecture, evaluation targets and seed sets. PPO settings come from
+the installed Playground presets, with explicit sweep budget/evaluation overrides.
+Model-based training uses that task's discount and reward scaling, 1024 real
+lanes, 256-wide model layers (512 for reorientation), an 8-step fitting window
+and 16-step imagination/qualification horizon. Model holdout lanes never enter
+replay. Full-horizon model checks gate analytic updates; nonfinite or unstable
+updates are rejected before committing parameters.
+
+Intentional task/implementation differences from the prior hand runs and native
+examples are recorded in each job's `contract.json`:
+
+- Go1 and RotateZ sensor noise is disabled identically for both arms. The first
+  five tasks use a clean observation-space model with explicit task memory.
+  Cartpole reward is analytic; its sine/cosine pair is projected to unit length.
+  Go1 includes current contact memory, feet timers/peaks and base height; repeated
+  observation channels, commands and action histories are tied analytically.
+  Walker includes root/joint positions in model state. These are approximate
+  surrogate representations, not exact physical simulators or a reproduction of
+  all paper settings. They still require pilot qualification and learning results.
+- Reorientation retains the tested V2 physical/geometry model and external native
+  observation noise, including separate full-horizon physics and observation
+  RMSE gates at 0.25. Earlier V1 world models and historical baseline runs are not
+  silently reused or treated as matched results for this campaign.
+- Both arms pass normalized **executed** commands to native history, accounting
+  for actuator clipping. Cached resets restore task memory as well as physics and
+  observations. Native reward/control timing otherwise remains unchanged. Model
+  targets preserve the physical terminal transition before reset; horizon
+  truncation is not learned as physical termination.
+- The comparison is PPO versus SuperMimic-style analytic actor/critic. It does not
+  isolate only the simulator: the policy optimization rule also differs. A PPO
+  trained entirely in the world model would be an additional ablation.
+
+Live curves are grouped by task, stage, method, seed and attempt:
+
+```bash
+uv run --no-sync tensorboard --logdir runs/research/playground_difficulty_v1 --port 6006
+```
+
+Use TensorBoard's **Relative** horizontal axis to inspect wall-clock progress.
+`elapsed_seconds`, `simulator_transitions`, `imagined_transitions`, model fitting
+counts and validation metrics are also in each `metrics.jsonl`. The sweep updates
+`results.csv` and `comparison.json` after each completed job. Ratios are PPO time
+to target divided by SuperMimic time to target, only for matching main seeds where
+both arms reach and independently confirm their target. Per-run total time and
+evaluation transitions are reported separately. A forward-model throughput gain
+alone is never labeled an end-to-end training speedup.
+
+Re-running the same command skips completed jobs. Interrupted jobs restart from
+scratch in a new `attempt_NNNN` directory; this is job-level recovery, not restoration
+of in-flight replay/optimizer state. Execution failures require `--retry-failed`.
+A completed failed pilot stays failed; diagnose it and use a new configuration
+and `--output-root` for the next experiment. Config/source/package changes are
+rejected in an existing output root. Source snapshots and fingerprints prevent
+mixing settings across seeds. Old attempts, checkpoints and logs are preserved.
+
+### Unattended 24-hour campaign
+
+For a machine available for approximately one day, use
+`configs/research/playground_difficulty_unattended.json`. This is a separate
+experiment/output root; it does not mix revised budgets with prior results.
+
+```bash
+uv run --no-sync python -u -m tools.run_playground_sweep \
+  --config configs/research/playground_difficulty_unattended.json --run
+```
+
+Run this foreground command inside your own tmux session to survive terminal
+disconnection. The machine must remain running; it does not restart after reboot.
+
+The per-run real-transition ceilings are 120M for each Cartpole task and
+WalkerWalk, 400M for Go1, 200M for RotateZ, and 1B for reorientation. These are
+at least twice the installed Playground PPO defaults; the hand reorientation
+budget also has prior local learning evidence. Both arms receive a one-hour
+training wall-time allowance per job and stop early on the declared repeated
+validation target. These are research training budgets. The short GPU smoke
+runs used to verify implementation were not convergence experiments.
+
+Model qualification gets up to 5000 iterations (81.92M collected transitions at
+1024 lanes × 16 steps), versus 1000 in the original pilot recipe. All error and
+stability thresholds remain unchanged. Increasing this deadline gives fitting
+more opportunity; it does not establish model accuracy or successful policy
+learning. In particular, the SuperMimic arm remains an unproven method on these
+tasks. Neither additional budget nor passing execution tests guarantees learning.
+
+The unattended scheduling policy differs intentionally from the strict campaign:
+
+- Run every task/method pilot first, then run main seeds in rounds across tasks.
+  This provides coverage before spending the remaining window on extra seeds.
+- A stable pilot that misses the performance target still receives five main
+  seeds. Its miss remains a censored result, and performance thresholds do not
+  change. One pilot alone is insufficient evidence to reject learning.
+- A numerically unstable/unqualified model pilot, or a crashed pilot worker,
+  skips only that task/method's main jobs. Its counterpart and other tasks
+  continue. A main-worker failure also allows remaining seeds/tasks to continue.
+- Worker watchdogs allow ten minutes beyond each job's one-hour soft limit for
+  an in-flight epoch, compilation and final testing. The supervisor enforces
+  the remaining 24-hour session deadline, whichever is shorter. It stops
+  launching jobs during the final minute. Asset setup precedes this timer.
+- At the session deadline, an unfinished worker is terminated and its attempt
+  retained as `interrupted`. Re-running the same command starts a new 24-hour
+  window, skips completed jobs and restarts that interrupted job in a fresh
+  attempt. This remains job-level recovery; optimizer/replay state is not resumed.
+
+The total experiment can exceed 24 hours; completion of all 72 jobs within one
+session is not promised. A deadline-interrupted run has no completed evaluation
+summary and is not counted as convergence or used in a speedup ratio.
+`status.json` records the active job, failures, skips and session-budget stop.
+`results.csv` retains those outcomes; it does not silently remove failed seeds.
+Use `--retry-failed` only when intentionally retrying execution failures; stable
+completed target misses are not retrained by that option.
+
+Monitor this campaign with:
+
+```bash
+uv run --no-sync tensorboard --logdir runs/research/playground_difficulty_24h --port 6006
+```
+
+### Corrected budgets and Cartpole diagnostic rerun
+
+The completed October campaign exposed a scheduling defect: deriving Brax's
+`num_evals` from the requested interval while retaining its native reset count
+made the full DMC schedule 589,824,000 transitions despite a 120M request. This
+was larger than a single-batch overshoot. The saved campaign is retained as
+evidence, but is not a matched-budget result. No SuperMimic run passed its full
+target, so that campaign provides no end-to-end speedup evidence.
+
+The corrected scheduler supplies exactly one PPO optimizer batch per callback,
+preserving optimizer state throughout a single Brax training call. It sets
+`num_resets_per_eval` to one when native explicit resets were enabled, or zero
+otherwise. This intentionally changes the native epoch/reset schedule, without
+changing PPO losses, architectures, batch sizes or learning rates. Expensive
+validation is dispatched separately. Both methods use a common quantum equal
+to the least common multiple of PPO's batch and SuperMimic's collection size.
+The ceiling is rounded down to that quantum; the evaluation interval is rounded
+down, with one quantum as its minimum. The final budget endpoint is evaluated
+once even if it is not an interval boundary. Wall-time stops and failed model
+guards can still end a job earlier. Evaluation and diagnostic simulator calls
+are counted separately from the capped training transitions.
+
+The recommended next experiment isolates Balance and Swingup:
+
+```bash
+uv run --no-sync python -u -m tools.run_playground_sweep \
+  --config configs/research/playground_cartpole_diagnostic.json --run
+```
+
+This runs in the foreground and writes a fresh
+`runs/research/playground_cartpole_diagnostic_v2` directory. It does not resume
+or alter the old campaign. Omit `--run` to preview the schedule. The requested
+ceilings are 120M for Balance and 600M for Swingup, equal for both methods.
+The larger Swingup allowance accommodates the previous PPO runs that needed
+approximately 590M transitions. Actual ceilings are 119,930,880 and 599,654,400;
+validation occurs every 1,966,080 transitions, plus the initial/final checks.
+The original targets, 128-episode validation/test sets, three consecutive
+passes, model qualification and stability bounds remain unchanged.
+
+All four pilots run before main seeds. A task gets its five-seed comparison only
+if **both** pilots pass the full acceptance rule; a stable target miss also
+blocks that task's main jobs. The other task's pilots still run. Each job has a
+one-hour soft allowance and the campaign retains a 24-hour session limit.
+Completion is not a promise of convergence; a blocked task is recorded as such.
+
+At validation boundaries the SuperMimic arm probes 32 current states from the
+excluded model-fitting lanes. It compares the model's one-step action derivative
+against native MuJoCo central differences at epsilon 0.01 and 0.005, including
+state-derivative cosine/RMSE, reward-derivative RMSE and finite-difference
+sensitivity. Perturbations stay inside action bounds. It also records the
+separate reward and critic-bootstrap actor-gradient norms and their cosine.
+These measurements diagnose whether accurate predictions imply useful action
+derivatives and whether the bootstrap dominates or opposes the reward gradient.
+They do not establish long-horizon gradient accuracy or identify a cause alone.
+
+Probes never enter replay, update parameters, change qualification decisions,
+or use validation/test seed sets. They use a separate RNG key and record their
+time and simulator calls under `time/diagnostics_seconds` and
+`diagnostic_simulator_transitions`. They leave the actor objective unchanged;
+this is a diagnostic rerun, not an asserted fix for SuperMimic learning.
+`comparison.json` suppresses speedup ratios for diagnostic runs even if both
+policies succeed. After the diagnostics establish a working configuration,
+repeat with probes disabled in a fresh output root for timing comparisons.
+
+```bash
+uv run --no-sync tensorboard \
+  --logdir runs/research/playground_cartpole_diagnostic_v2 --port 6006
+```
+
+Inspect `validation/normalized_return`, `validation/target_streak`,
+`model/qualified`, `model/reward_return`, `model/bootstrap_return` and
+`diagnostics/*`. `status.json` and `results.csv` retain pilot failures and skipped
+seeds rather than presenting them as successful comparisons.

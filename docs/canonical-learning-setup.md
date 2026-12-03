@@ -51,6 +51,11 @@ coordinates; previous commands stay in normalized action space.
   hidden actuator/load factors. Physics is 0.5 ms, control is 2 ms. Sparse reward
   remains -0.01 per step and +100 success bonus. This is not a force-sensing DLO
   port or a claim that the source's hyperparameters are optimal for reaching.
+- **Expert collection:** the scripted collector defaults to a batch of 256
+  environments, capped at the requested episode count (64 by default). This
+  parallelism is a template runtime choice, not evidence of throughput or GPU
+  capacity for the upstream insertion task. The compiled runner also caches
+  reset states for all requested episodes.
 - **Structure:** the active algorithm is expressed as small Flax/JAX modules,
   with one `Task` boundary. Historical RMA layouts, cross-frame conversions,
   checkpoint transplantation, skrl/Brax backend dispatch and unrelated learning
@@ -100,6 +105,18 @@ coordinates; previous commands stay in normalized action space.
   round, 1e-4 learning rate, 10 history entries and 0.1 s spacing remain. At 2 ms
   control the spacing is 50 controls. History clocks reset per episode. Only
   student history conditioning is evaluated; failed bundles refuse deployment.
+  Unlike the saved final-stage adaptation evidence, the separate phase-two
+  workflow can also select any accepted intermediate stage by path or by its
+  zero-based index within a recursive run; it uses that stage's domain and
+  still applies the independent student-only gate.
+  An opt-in recursive runtime flag also launches this separate recipe after
+  each newly completed accepted stage. A failed student gate marks that phase-two
+  artifact unaccepted without changing phase-one recursion; other errors stop the
+  run. Its settings and results are saved within that stage's `phase2` directory.
+  These features were adapted from `drl-sys-lab` commit `292b225`; this
+  template retains its 512-episode student gate and phase-one acceptance rules
+  instead of that source revision's 100-episode perfect-success student gate
+  and final-stage training requirement.
 - **Recovery:** phase-one archives include simulator, replay, RNG, learner,
   target critics and optimizer state, plus evaluation/checkpoint scheduling and
   reference hashes. Resume writes a new run; source files remain untouched.

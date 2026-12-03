@@ -39,9 +39,9 @@ class SuperMimicPolicy:
     def batch_action(self, observation, previous):
         if self.visual:
             raise ValueError("State teacher interface cannot consume a visual actor")
-        features = jp.concatenate(
-            (jp.asarray(observation) / self.scale, previous), axis=-1
-        )
+        features = jp.asarray(observation) / self.scale
+        if self.config["model_spec"].get("append_previous_action", True):
+            features = jp.concatenate((features, previous), axis=-1)
         return self._inference(features, None)
 
     def act(self, observation):
@@ -125,7 +125,11 @@ def export_policy(trainer, directory):
         actor_sha256=hashlib.sha256(payload).hexdigest(),
         training_seed=trainer.config["seed"],
         method=trainer.method,
-        feature_contract="current_observation_then_executed_previous_v1",
+        feature_contract=(
+            "current_observation_then_executed_previous_v1"
+            if trainer.spec.get("append_previous_action", True)
+            else "upstream_observation_only_v1"
+        ),
     )
     manifest = dict(
         schema_version=1,
@@ -142,10 +146,12 @@ def export_policy(trainer, directory):
 
 
 def load_actor(*, checkpoint, config, deterministic=True):
-    if (
-        config.get("feature_contract")
-        != "current_observation_then_executed_previous_v1"
-    ):
+    expected_feature = (
+        "current_observation_then_executed_previous_v1"
+        if config["model_spec"].get("append_previous_action", True)
+        else "upstream_observation_only_v1"
+    )
+    if config.get("feature_contract") != expected_feature:
         raise ValueError("Unsupported actor history contract")
     if not deterministic:
         raise ValueError(
@@ -159,9 +165,9 @@ def load_actor(*, checkpoint, config, deterministic=True):
         raise ValueError("Unsupported observation contract")
     action_size = len(config["contract"]["action_low"])
     goal_size = len(config["model_spec"]["goal_layout"])
-    features = (
-        32 + goal_size if visual else len(config["observation_scale"])
-    ) + action_size
+    features = (32 + goal_size if visual else len(config["observation_scale"])) + (
+        action_size if config["model_spec"].get("append_previous_action", True) else 0
+    )
     actor = Actor(
         action_size, tuple(config["actor_widths"]), visual, config["initial_std"]
     )

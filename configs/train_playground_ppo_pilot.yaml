@@ -1,0 +1,7 @@
+defaults:
+  - train_playground_ppo
+  - _self_
+ppo:
+  num_timesteps: 1000000000
+pilot:
+  enabled: true

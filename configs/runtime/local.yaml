@@ -1,3 +1,4 @@
+phase2_after_each_stage: false
 device: cpu
 data_root: data
 runs_root: runs

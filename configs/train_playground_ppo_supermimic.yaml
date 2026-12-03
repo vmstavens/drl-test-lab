@@ -1,0 +1,24 @@
+defaults:
+  - train_playground_ppo_pilot
+  - _self_
+# Fresh pilot, same PPO recipe and 1B real-transition target as the baseline.
+# Auxiliary settings require validation before a five-seed campaign.
+augmentation:
+  enabled: true
+  model_widths: [512, 512, 512]
+  model_learning_rate: 0.0003
+  actor_learning_rate: 0.00003
+  actor_weight: 0.1
+  observation_clip_std: 5.0
+  warmup_transitions: 5000000
+  replay_sequences: 8192
+  insert_sequences: 512
+  window_steps: 4
+  model_updates: 10
+  model_batch_size: 256
+  holdout_fraction: 0.125
+  imagination_batch_size: 256
+  horizon_steps: 12
+hydra:
+  run:
+    dir: ${runtime.runs_root}/playground_ppo_supermimic/${now:%Y-%m-%d}/${now:%H-%M-%S}

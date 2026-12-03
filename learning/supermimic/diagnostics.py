@@ -37,7 +37,11 @@ def gradient_probe(trainer):
         def body(state, requested):
             executed = trainer.task.model_action(state, requested)
             following, reward, logit = trainer.predict(
-                trainer.parameters.model, state, executed, goal, context
+                trainer.parameters.model,
+                state,
+                trainer.model_commands(requested, executed),
+                goal,
+                context,
             )
             return following, (reward, jax.nn.sigmoid(logit))
 

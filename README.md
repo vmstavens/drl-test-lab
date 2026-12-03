@@ -48,6 +48,22 @@ uv run --no-sync python -m workflows.train_dp \
   runtime.dry_run=false hydra.run.dir=runs/dp
 ```
 
+Expert collection defaults to `collector.batch_size=256` parallel environments.
+The actual number is capped at `collector.episodes`, which defaults to 64. For
+a larger collection on a CUDA device, for example:
+
+```bash
+uv run --no-sync python -m workflows.collect_demos \
+  runtime.dry_run=false runtime.device=cuda \
+  collector.episodes=1024 collector.batch_size=256
+```
+
+Choose a fresh dataset path when the default already exists. GPU memory use
+depends on the task and episode count as well as the batch size: the compiled
+runner caches reset states for all requested episodes. Benchmark on the target
+device and reduce `collector.batch_size` or collect fewer episodes per run if
+memory is exhausted.
+
 Start recursive phase-one training from the resulting DP:
 
 ```bash
@@ -61,7 +77,24 @@ in 64 attempts. Only learner-only evaluation can accept an actor. An accepted
 actor becomes the initializer and frozen reference of the next domain level;
 successful replay is retained. A failed gate stops recursion.
 
-History adaptation is a separate workflow. Point it at an accepted stage:
+To train a separate history policy after each accepted stage, enable the
+optional recursive-run flag:
+
+```bash
+uv run --no-sync python -m workflows.train_recursive_drlr_rma \
+  runtime.dry_run=false il.checkpoint=runs/dp/models/final_model.pkl \
+  runtime.phase2_after_each_stage=true hydra.run.dir=runs/recursive
+```
+
+Each adaptation uses the settings in `configs/train_recursive_rma_phase2.yaml`
+and writes to the accepted stage's `phase2/` directory. Its independent
+student-only evaluation can fail without stopping phase-one recursion; the failed
+policy cannot be deployed. Other errors stop the run. When resuming, automatic
+adaptation applies to stages processed in the new run; earlier stages can be
+adapted separately as shown below.
+
+History adaptation is a separate workflow. Point it at any accepted stage,
+including an intermediate stage of a run that has not reached its last level:
 
 ```bash
 uv run --no-sync python -m workflows.train_recursive_rma_phase2 \
@@ -69,6 +102,17 @@ uv run --no-sync python -m workflows.train_recursive_rma_phase2 \
   hydra.run.dir=runs/history
 ```
 
+Alternatively, specify the recursive run directory and a zero-based stage index:
+
+```bash
+uv run --no-sync python -m workflows.train_recursive_rma_phase2 \
+  runtime.dry_run=false phase1_job=runs/recursive rma.phase1_stage=10 \
+  hydra.run.dir=runs/history-stage-010
+```
+
+This selects `stage_010`, with the actor and domain from that stage. It can run
+after the stage has been accepted, even while later stages are unfinished. The
+phase-two workflow rejects stages that did not pass the phase-one learner gate.
 Only the history encoder learns in phase two. Its final evaluation runs the
 student alone. A bundle that fails that evaluation cannot be loaded for
 deployment. `workflows.train_drlr2` is an alias for the canonical recipe, not a
@@ -125,3 +169,40 @@ uv run --no-sync python -m workflows.train_supermimic
 
 See the [paper index](notes/README.md). Each method must establish its own learning
 results; the canonical DRLR/RMA recipe remains unchanged.
+
+For the unmodified Playground LEAP reorientation reference, a separate launcher
+uses official Brax PPO and Playground's 200M-step recipe:
+
+```bash
+uv run --no-sync python -m workflows.train_playground_ppo
+```
+
+Add `runtime.device=cuda runtime.dry_run=false` to train. See the
+[official PPO reference notes](docs/methods/supermimic.md#official-playground-ppo-reference)
+for live metrics and native checkpoint details.
+
+The gated six-task PPO/SuperMimic comparison is available with:
+
+```bash
+uv run --no-sync python -m tools.run_playground_sweep --run
+```
+
+It checks two pilots per task before launching five seeds per method, records
+live TensorBoard curves and matched time-to-target comparisons, and resumes at
+job boundaries. See the [sweep settings and gates](docs/methods/supermimic.md#gated-playground-difficulty-sweep).
+
+For unattended operation with a 24-hour session limit, broader learning budgets
+and isolated failures, use the
+[unattended campaign](docs/methods/supermimic.md#unattended-24-hour-campaign).
+
+Following the first campaign's budget-scheduling defect and unsuccessful
+SuperMimic pilots, the recommended next run is the
+[corrected Cartpole diagnostic campaign](docs/methods/supermimic.md#corrected-budgets-and-cartpole-diagnostic-rerun):
+
+```bash
+uv run --no-sync python -u -m tools.run_playground_sweep \
+  --config configs/research/playground_cartpole_diagnostic.json --run
+```
+
+It runs Balance/Swingup pilots with enforced common budgets and derivative
+diagnostics, proceeding to five seeds only when both methods pass a task's pilot.

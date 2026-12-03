@@ -43,5 +43,9 @@ testpaths = ["tests"]
 line-length = 88
 target-version = "py311"
 
+# Preserve the vendored Brax source formatting for upstream comparison.
+[tool.ruff.format]
+exclude = ["learning/baselines/vendor/brax_ppo_train.py"]
+
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

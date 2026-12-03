@@ -1,0 +1,9 @@
+name: playground_reorient
+registration_modules: [envs.playground_supermimic]
+env:
+  registry_name: PlaygroundReorientAlignedV1
+  impl: warp
+  episode_length: 1000
+  ctrl_dt: 0.05
+  sim_dt: 0.01
+  menagerie_path: data/assets/mujoco_menagerie

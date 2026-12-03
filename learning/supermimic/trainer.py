@@ -18,6 +18,7 @@ from flax import struct
 from learning.evaluation.rollouts import EpisodeResult, write_results
 from learning.reinforcement.task import Task
 from learning.supermimic.compilation import CompiledKernel
+from learning.supermimic.metrics import MetricsWriter
 from learning.supermimic.networks import MLP, Actor, PixelModel, WorldModel
 from learning.supermimic.objectives import (
     action_log_prob,
@@ -101,6 +102,13 @@ def validate_config(config):
         raise ValueError("Model windows must fit within one episode")
     if not 0 < options["gamma"] <= 1 or not 0 <= options["gae_lambda"] <= 1:
         raise ValueError("Invalid discount or GAE lambda")
+    if (
+        config["task"]["name"] == "playground_reorient"
+        and options["observation"] != "state"
+    ):
+        raise ValueError(
+            "The aligned upstream benchmark currently supports state actors only"
+        )
     if options["observation"] not in {"state", "rgb"}:
         raise ValueError("Observation must be state or rgb")
     if options["method"] == "visual_dagger":
@@ -274,9 +282,13 @@ class Trainer:
             observation = (
                 self.task.model_observation(state, goal, context) / self.obs_scale
             )
+        if not self.visual and not self.spec.get("append_previous_action", True):
+            return observation
         return jp.concatenate((observation, previous), axis=-1)
 
     def value_features(self, state, goal, context, previous):
+        if hasattr(self.task.base, "model_value_observation"):
+            return self.task.base.model_value_observation(state, goal, context)
         return jp.concatenate((state / self.scale, goal, context, previous), axis=-1)
 
     def value(self, params, state, goal, context, previous):
@@ -373,6 +385,13 @@ class Trainer:
         environment = select_reset(following, fresh, done)
         return parameters.replace(rng=key), environment, next_previous, transition
 
+    def model_commands(self, requested, executed):
+        # Upstream reward/history depend on the requested controller command even
+        # when actuator limits shorten motion. Preserve both replay fields.
+        if self.spec.get("dynamics_input") == "requested_controller_command":
+            return requested
+        return executed
+
     def predict(self, model, state, action, goal, context):
         predicted = (
             self.model.apply(model, state / self.scale, action, context) * self.scale
@@ -394,7 +413,10 @@ class Trainer:
             following, reward, logit = self.predict(
                 model,
                 state,
-                transition["action"],
+                self.model_commands(
+                    transition.get("requested", transition["action"]),
+                    transition["action"],
+                ),
                 transition["goal"],
                 transition["context"],
             )
@@ -460,13 +482,16 @@ class Trainer:
                 raw = raw + jp.exp(log_std) * jax.random.normal(key, mean.shape)
             requested = jp.tanh(raw)
             action = self.task.model_action(state, requested)
-            following, reward, logit = self.predict(model, state, action, goal, context)
+            following, reward, logit = self.predict(
+                model, state, self.model_commands(requested, action), goal, context
+            )
             terminal = jax.nn.sigmoid(logit)
             # Soft survival retains differentiability; there is no imagined reset.
             transition = dict(
                 state=state,
                 previous=previous,
                 action=action,
+                requested=requested,
                 goal=goal,
                 context=context,
                 next_state=following,
@@ -762,7 +787,10 @@ class Trainer:
                 state, _, _ = self.predict(
                     self.parameters.model,
                     state,
-                    batch["action"][:, t],
+                    self.model_commands(
+                        batch.get("requested", batch["action"])[:, t],
+                        batch["action"][:, t],
+                    ),
                     batch["goal"][:, t],
                     batch["context"][:, t],
                 )
@@ -798,6 +826,42 @@ class Trainer:
         return result
 
     def evaluate(self):
+        if self.spec.get("upstream_evaluation"):
+            from learning.baselines.validation import evaluate_policy
+
+            def policy(observation, key):
+                del key
+                mean, _ = self.actor.apply(
+                    self.parameters.actor, observation["state"] / self.obs_scale, None
+                )
+                return jp.tanh(mean), {}
+
+            options = self.options["evaluation"]
+            self.last_validation_summary, rows = evaluate_policy(
+                self.task.base.upstream,
+                policy,
+                seed_start=options["seed_start"],
+                episodes=options["episodes"],
+                horizon=self.config["task"]["env"]["episode_length"],
+            )
+            self.last_evaluation_simulator_transitions = (
+                options["episodes"] * self.config["task"]["env"]["episode_length"]
+            )
+            return [
+                EpisodeResult(
+                    r["seed"],
+                    r["steps"],
+                    r["total_return"],
+                    True,
+                    False,
+                    r["success_events"] > 0,
+                    {
+                        "success_events": r["success_events"],
+                        "dropped": float(r["dropped"]),
+                    },
+                )
+                for r in rows
+            ]
         options = self.options["evaluation"]
         results = []
         self.last_evaluation_simulator_transitions = 0
@@ -911,11 +975,16 @@ def run_training(trainer, output_dir, *, started=None):
     compile_and_warmup = time.monotonic() - warm_started
     first_iteration_seconds = None
     target_time = None
+    best_validation_score = None
+    validation_history = []
     log_path = output_dir / "metrics.jsonl"
     imagined = 0
     model_fit_transitions = 0
     evaluation_transitions = 0
-    with log_path.open("x") as stream:
+    with (
+        log_path.open("x") as stream,
+        MetricsWriter(output_dir / "tensorboard") as metrics_writer,
+    ):
         for iteration in range(1, options["iterations"] + 1):
             tick = time.monotonic()
             metrics = trainer.train_iteration(iteration)
@@ -953,6 +1022,52 @@ def run_training(trainer, output_dir, *, started=None):
                 evaluation_dir = output_dir / f"evaluation_{iteration:07d}"
                 write_results(results, evaluation_dir)
                 record["evaluation_seconds"] = time.monotonic() - eval_started
+                if hasattr(trainer, "last_validation_summary"):
+                    record.update(
+                        {
+                            f"validation/{k}": v
+                            for k, v in trainer.last_validation_summary.items()
+                        }
+                    )
+                    from learning.baselines.validation import (
+                        plateau_status,
+                        selection_score,
+                    )
+
+                    validation_history.append(
+                        dict(
+                            simulator_transitions=record["simulator_transitions"],
+                            **trainer.last_validation_summary,
+                        )
+                    )
+                    status = plateau_status(
+                        validation_history,
+                        window_transitions=100_000_000,
+                        min_improvement=0.1,
+                    )
+                    record["validation/plateau"] = int(status["plateau"])
+                    (output_dir / "plateau.json").write_text(
+                        json.dumps(status, indent=2)
+                    )
+                    score = selection_score(trainer.last_validation_summary)
+                    if best_validation_score is None or score > best_validation_score:
+                        best_validation_score = score
+                        if iteration == options["iterations"]:
+                            actor_directory = "final"
+                        elif iteration % options["checkpoint_interval"] == 0:
+                            actor_directory = f"checkpoint_{iteration:07d}"
+                        else:
+                            actor_directory = f"validation_actor_{iteration:07d}"
+                            trainer.save(output_dir / actor_directory)
+                        selection = dict(
+                            iteration=iteration,
+                            simulator_transitions=record["simulator_transitions"],
+                            policy_manifest=f"{actor_directory}/policy.json",
+                            validation=trainer.last_validation_summary,
+                        )
+                        (output_dir / "selected_checkpoint.json").write_text(
+                            json.dumps(selection, indent=2)
+                        )
                 record["success_rate"] = float(np.mean([r.success for r in results]))
                 record["simulator_return"] = float(
                     np.mean([r.total_reward for r in results])
@@ -970,6 +1085,7 @@ def run_training(trainer, output_dir, *, started=None):
                 trainer.save(output_dir / f"checkpoint_{iteration:07d}")
             stream.write(json.dumps(record, allow_nan=False) + "\n")
             stream.flush()
+            metrics_writer.write(record)
             print(json.dumps(record, allow_nan=False), flush=True)
     trainer.save(output_dir / "final")
     summary = dict(
