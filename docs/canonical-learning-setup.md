@@ -6,6 +6,10 @@ in `configs/train_recursive_rma_phase2.yaml`. All launchers default to dry-run.
 
 ## Source evidence and retained settings
 
+The shared research baseline follows `drl-sys-lab` at `4213ce9`. The gates
+below describe this checkout's current recipe. The saved insertion evidence
+records the earlier settings used to produce those results.
+
 The implementation was extracted and re-expressed from `dlo-insertion-lab`'s
 corrected learning path, whose upstream source is `dlo-manipulation-lab` commit
 `d739e9360280618ba34825dd03e9dcbbb3dfc0b5`. The saved successful stage configuration
@@ -77,24 +81,28 @@ coordinates; previous commands stay in normalized action space.
 - **Domain curriculum:** normalized gain/load envelopes widen from nominal
   through the configured 0-to-1 levels. Physical distributions and reset geometry
   differ from the insertion lineage. Only an accepted parent initializes the
-  next stage and supplies its frozen reference. Critics/optimizers start fresh
-  for a new domain; recovery restores in-flight state instead.
-- **Evaluation scheduling:** retains the insertion project's later optimization:
-  100 progress episodes every 5M transitions, first at 5M; a passing screen
-  triggers 512 promotion episodes on disjoint seeds. Promotion requires >=95%.
-  Source checks were every 500k transitions. An inherited parent receives a full
-  initial learner-only check and can pass without training in the new domain.
+  next stage and supplies its frozen reference. Critics and optimizers start
+  fresh for a new domain. Recovery restores in-flight state. The [shifting
+  Gaussian sampler](curriculum-sampling.md) is available for tasks that opt in.
+- **Evaluation scheduling.** Training schedules 100 progress episodes every
+  5M transitions, starting at 5M. A 95% progress screen triggers a disjoint
+  100-episode learner-only evaluation. Intermediate levels require at least
+  95 successes. The last configured level requires all 100. An inherited parent
+  receives the same level-specific learner-only gate before training.
+  The intermediate gate reads the numeric `success_threshold` from the recipe,
+  correcting the key lookup in `drl-sys-lab` at `4213ce9`.
+  The saved insertion run used a 500k-transition evaluation interval.
   Evaluations and collection use rolling slots. Training successes are labeled
   assisted and never used as acceptance evidence.
-- **Reference replay:** bootstrap requires >=40 successes and >=80% of 64 fresh
-  DP attempts. Accepted actors collect on separate training seeds: 512 attempts,
+- **Reference replay.** Bootstrap requires at least 80 successes in 100 fresh
+  DP attempts and retains a floor of 40 successful reference trajectories.
+  Accepted actors collect on separate training seeds: 512 attempts,
   >=400 successes. Successful replay carries forward, capped to the most recent
   1M transitions to keep memory bounded. Validation/promotion seeds are rejected
   if they overlap reference-collection seed ranges.
-- **Logging:** bounded chunks write assisted episode counts and mean losses;
-  actor checkpoints/recovery are requested every 100k transitions. Chunk
-  boundaries can overshoot scheduling thresholds. Evaluation gates retain
-  their configured episode counts and thresholds.
+- **Logging:** the default TensorBoard diagnostics follow `drl-sys-lab` main
+  at `292b225`. Actor checkpoints and recovery are requested every 100k
+  transitions. Chunk boundaries can overshoot scheduling thresholds.
 - **Execution:** both split and fused execution use the same core step/update
   functions. Fused is the template default, including DP; it is configurable for
   benchmarking. This differs from insertion's opt-in DP fusion default and can
@@ -113,13 +121,13 @@ coordinates; previous commands stay in normalized action space.
   each newly completed accepted stage. A failed student gate marks that phase-two
   artifact unaccepted without changing phase-one recursion; other errors stop the
   run. Its settings and results are saved within that stage's `phase2` directory.
-  These features were adapted from `drl-sys-lab` commit `292b225`; this
-  template retains its 512-episode student gate and phase-one acceptance rules
-  instead of that source revision's 100-episode perfect-success student gate
-  and final-stage training requirement.
+  The student-only gate requires 100 successes in 100 episodes. Previously
+  accepted phase-one actors with matching learning contracts can start this
+  adaptation under the current student gate.
 - **Recovery:** phase-one archives include simulator, replay, RNG, learner,
   target critics and optimizer state, plus evaluation/checkpoint scheduling and
-  reference hashes. Resume writes a new run; source files remain untouched.
+  reference hashes. Resume requires the original resolved learning configuration
+  and writes a new run.
   RMA round state is not currently recoverable; restart phase two from the
   accepted phase-one artifact.
 
@@ -127,3 +135,33 @@ The baseline dependency stack is Python 3.11, JAX 0.10.2, MuJoCo/MJX 3.11 and
 pinned `mjxsim`/`mjsim` revisions from the tested insertion stack. CUDA JAX extras
 are selected manually. Package locks, configs and run provenance record actual
 versions; the template does not load code from another checkout.
+
+## Logging semantics
+
+Phase-one logs are written near each `runtime.log_interval_transitions`
+(20,000 by default) at existing training chunk boundaries and flushed at
+evaluation and at the end of training. This interval controls reporting.
+
+| Metric | Definition |
+|---|---|
+| Episode reward, length and success | Completed training episodes in the reporting interval, including episodes with teacher intervention. Partial episodes carry across chunks. |
+| Recent training outcomes | Success, timeout and failure fractions over up to 100 completed training episodes. Simultaneous completions are ordered by environment index. |
+| Policy selection | Actual teacher and learner selection rates, including critic-only warmup. The conservative advantage is the smaller of the two target critics' learner-minus-teacher Q differences. |
+| Loss, Q and replay | Averages weighted by the number of optimizer updates. Replay statistics describe sample sources and positive rewards. |
+| Policy and observations | Executed normalized action saturation, learner-to-teacher action RMSE, Gaussian scale and raw or normalized observation statistics. |
+| Evaluation | Separate series for progress screening and full learner-only evaluation. Mean successful episode length is undefined with zero successes. |
+| Throughput | Training transitions observed in the current process divided by wall time since the preceding report. This can include compilation, evaluation and checkpoint time. |
+
+An optional pure `logging_metrics(state)` environment hook receives native task
+observations and returns scalar metrics with their units in the labels.
+WorkbenchReach reports distance to target in meters. An optional
+per-world `info["logging_failure"]` flags a physical failure at a timeout.
+
+Recovery metadata carries partial episode statistics, pending aggregates and
+the recent outcome window. If that metadata is absent, logging resumes complete
+episode accounting after each slot's first reset and starts a fresh throughput
+clock. The logging fields are optional metadata in the existing recovery schema.
+
+Phase-two `Phase2/…` charts use cumulative collection transitions. Collection
+can include teacher control. The final `Evaluation / …` reports the history
+student alone.

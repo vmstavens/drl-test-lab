@@ -1,3 +1,7 @@
+# Diagnostics are independent of policy/update chunk scheduling.
+metric_detail: essential
+log_interval_transitions: 20000
+log_per_dimension_diagnostics: true
 device: cuda
 data_root: data
 runs_root: runs

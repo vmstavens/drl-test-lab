@@ -90,6 +90,14 @@ class WorkbenchReach(mjx_env.MjxEnv):
     def action_size(self):
         return 2
 
+    def logging_metrics(self, state):
+        """Physical XY reaching snapshots, averaged across parallel worlds."""
+        return {
+            "Task / Distance to target m": jp.mean(
+                jp.linalg.norm(state.obs[..., :2], axis=-1)
+            )
+        }
+
     def reset(self, rng):
         position_key, factor_key = jax.random.split(rng)
         position = jax.random.uniform(position_key, (2,), minval=-0.2, maxval=0.2)

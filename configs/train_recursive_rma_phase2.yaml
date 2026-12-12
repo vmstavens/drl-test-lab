@@ -16,5 +16,6 @@ rma:
   learning_rate: 0.0001
   step_dim: 6
   temporal_dim: 5
-  evaluation_episodes: 512
+  evaluation_episodes: 100
+  success_threshold: 1.0
   seed_start: 2028090900

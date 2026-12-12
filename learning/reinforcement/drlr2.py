@@ -16,6 +16,7 @@ import jax.numpy as jp
 import numpy as np
 import optax
 
+from learning.reinforcement.diagnostics import UPDATE_KEYS
 from learning.reinforcement.policy_rollouts import make_policy_rollout_runner
 
 
@@ -143,10 +144,21 @@ def empty_replay(capacity, width, action_size):
 
 
 def summarize_metrics(metrics):
-    result = jax.tree.map(jp.mean, metrics)
-    for name in ("completed", "successes"):
+    # Episode events retain chronological vector-step/environment order. Update
+    # metrics are sums until this boundary, avoiding warmup update-count bias.
+    result = {
+        name: value if name == "_episode_events" else jp.mean(value, axis=0)
+        for name, value in metrics.items()
+    }
+    for name in ("completed", "successes", "_updates"):
         result[name] = jp.sum(metrics[name])
+    for name in UPDATE_KEYS:
+        result[name] = jp.sum(metrics[name]) / jp.maximum(result["_updates"], 1)
     return result
+
+
+def empty_update_metrics():
+    return {name: jp.array(0.0) for name in (*UPDATE_KEYS, "_updates")}
 
 
 class Trainer:
@@ -280,10 +292,9 @@ class Trainer:
         reference = self.teacher(
             obs, state.environment.obs[..., -self.o :], teacher_key
         )
-        use_reference = prefer_reference(
-            self.critic.apply(state.target_q_params, obs, candidate),
-            self.critic.apply(state.target_q_params, obs, reference),
-        )
+        q_learner = self.critic.apply(state.target_q_params, obs, candidate)
+        q_reference = self.critic.apply(state.target_q_params, obs, reference)
+        use_reference = prefer_reference(q_learner, q_reference)
         use_reference = use_reference | (
             state.vector_steps < self.rl["warmup_vector_steps"]
         )
@@ -319,13 +330,33 @@ class Trainer:
             return old
 
         env = jax.tree.map(reset_slot, following, fresh)
+        advantages = q_learner - q_reference
+        physical_failure = following.info.get(
+            "logging_failure", ~jp.all(jp.isfinite(following.obs), axis=-1)
+        ).astype(bool)
         metrics = dict(
             completed=jp.sum(done),
             successes=jp.sum(done & (following.reward > 0)),
             teacher_fraction=jp.mean(use_reference.astype(jp.float32)),
-            actor_loss=jp.array(0.0),
-            critic_loss=jp.array(0.0),
-            bellman_target_mean=jp.array(0.0),
+            learner_probability=jp.mean((~use_reference).astype(jp.float32)),
+            q1_advantage=jp.mean(advantages[:, 0]),
+            q2_advantage=jp.mean(advantages[:, 1]),
+            conservative_advantage=jp.mean(jp.min(advantages, axis=-1)),
+            learner_disagreement=jp.mean(jp.abs(q_learner[:, 0] - q_learner[:, 1])),
+            teacher_disagreement=jp.mean(jp.abs(q_reference[:, 0] - q_reference[:, 1])),
+            instant_reward_mean=jp.mean(following.reward),
+            instant_reward_min=jp.min(following.reward),
+            instant_reward_max=jp.max(following.reward),
+            teacher_action_mse=jp.mean((candidate - reference) ** 2),
+            executed_saturation=jp.mean((jp.abs(executed) >= 0.999).astype(jp.float32)),
+            action_actor_mean=jp.mean(candidate, axis=0),
+            action_actor_std=jp.std(candidate, axis=0),
+            action_executed_mean=jp.mean(executed, axis=0),
+            action_physical_mean=jp.mean(following.info["executed_action"], axis=0),
+            _episode_events=jp.stack(
+                (following.reward, done, use_reference[:, 0], physical_failure), axis=-1
+            ),
+            **empty_update_metrics(),
         )
         return state.replace(
             environment=env,
@@ -392,15 +423,15 @@ class Trainer:
         target = jax.lax.stop_gradient(target)
 
         def q_loss(params):
-            return 0.5 * jp.mean(
-                (
-                    self.critic.apply(params, batch["observation"], batch["action"])
-                    - target[:, None]
-                )
-                ** 2
+            prediction = self.critic.apply(
+                params, batch["observation"], batch["action"]
             )
+            error = prediction - target[:, None]
+            return 0.5 * jp.mean(error**2), (prediction, error)
 
-        critic_loss, gradient = jax.value_and_grad(q_loss)(state.q_params)
+        (critic_loss, (prediction, error)), gradient = jax.value_and_grad(
+            q_loss, has_aux=True
+        )(state.q_params)
         changes, q_opt = self.critic_optimizer.update(
             gradient, state.critic_optimizer, state.q_params
         )
@@ -483,6 +514,36 @@ class Trainer:
             actor_loss=loss,
             critic_loss=critic_loss,
             bellman_target_mean=jp.mean(target),
+            bellman_target_min=jp.min(target),
+            bellman_target_max=jp.max(target),
+            q1_mean=jp.mean(prediction[:, 0]),
+            q2_mean=jp.mean(prediction[:, 1]),
+            td_error_rms=jp.sqrt(jp.mean(error**2)),
+            q_below_zero_fraction=jp.mean((prediction < 0).astype(jp.float32)),
+            rl_q_mean=jp.mean(jp.min(q_rl, axis=-1)),
+            il_q_mean=jp.mean(jp.min(q_ref, axis=-1)),
+            sample_reward_sum=jp.sum(batch["reward"]),
+            sample_positive_count=jp.sum(batch["reward"] > 0).astype(jp.float32),
+            sample_positive_fraction=jp.mean((batch["reward"] > 0).astype(jp.float32)),
+            zero_positive_batch_fraction=(~jp.any(batch["reward"] > 0)).astype(
+                jp.float32
+            ),
+            online_reward_sum=jp.sum(batch["reward"][:online_count]),
+            online_positive_fraction=jp.sum(batch["reward"][:online_count] > 0)
+            / max(online_count, 1),
+            online_zero_positive_fraction=(
+                (online_count > 0) & ~jp.any(batch["reward"][:online_count] > 0)
+            ).astype(jp.float32),
+            reference_reward_sum=jp.sum(batch["reward"][online_count:]),
+            reference_positive_fraction=jp.sum(batch["reward"][online_count:] > 0)
+            / max(reference_count, 1),
+            reference_zero_positive_fraction=(
+                (reference_count > 0) & ~jp.any(batch["reward"][online_count:] > 0)
+            ).astype(jp.float32),
+            reference_sample_fraction=jp.asarray(
+                reference_count / self.rl["batch_size"], jp.float32
+            ),
+            _updates=jp.array(1.0),
         )
 
     def train_chunk(self, state, reference, steps):
@@ -500,7 +561,7 @@ class Trainer:
                     state, losses = self._update(state, reference)
                     update_metrics.append(losses)
                 losses = jax.tree.map(
-                    lambda *values: jp.mean(jp.stack(values)), *update_metrics
+                    lambda *values: jp.sum(jp.stack(values), axis=0), *update_metrics
                 )
                 metrics.append({**metric, **losses})
             stacked = jax.tree.map(lambda *values: jp.stack(values), *metrics)
@@ -513,11 +574,7 @@ class Trainer:
 
                     def update(carry, i):
                         def skip(s):
-                            return s, dict(
-                                actor_loss=jp.array(0.0),
-                                critic_loss=jp.array(0.0),
-                                bellman_target_mean=jp.array(0.0),
-                            )
+                            return s, empty_update_metrics()
 
                         return jax.lax.cond(
                             (state.vector_steps <= self.rl["warmup_vector_steps"])
@@ -532,18 +589,7 @@ class Trainer:
                     )
                     return state, {
                         **metrics,
-                        **jax.tree.map(
-                            lambda value: (
-                                jp.sum(value)
-                                / jp.where(
-                                    state.vector_steps
-                                    <= self.rl["warmup_vector_steps"],
-                                    1,
-                                    self.rl["gradient_steps"],
-                                )
-                            ),
-                            losses,
-                        ),
+                        **jax.tree.map(lambda value: jp.sum(value, axis=0), losses),
                     }
 
                 state, metrics = jax.lax.scan(body, state, None, length=steps)

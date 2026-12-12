@@ -1,4 +1,7 @@
 phase2_after_each_stage: false
+metric_detail: essential
+log_interval_transitions: 20000
+log_per_dimension_diagnostics: true
 device: cpu
 data_root: data
 runs_root: runs

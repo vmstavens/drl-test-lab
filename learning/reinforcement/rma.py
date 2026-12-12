@@ -12,6 +12,7 @@ from mjxsim.rma import RmaSpec
 from mjxsim.rma.jax import AdaptationEncoder
 from skrl.utils.tensorboard import SummaryWriter
 
+from learning.reinforcement.diagnostics import write_evaluation, write_scalars
 from learning.reinforcement.drlr2 import Trainer
 from learning.reinforcement.task import Task
 
@@ -149,12 +150,19 @@ def phase1_source(config):
 
 
 def train_phase2(config, output_dir):
-    trainer, frozen = load_phase1(phase1_source(config))
     settings = config["rma"]
+    if (
+        not 0 < settings["success_threshold"] <= 1
+        or settings["evaluation_episodes"] < 1
+    ):
+        raise ValueError(
+            "Student evaluation count and success threshold must be positive"
+        )
     if not settings["probabilities"] or settings["probabilities"][-1] != 1.0:
         raise ValueError("DAgger must end with student-only collection")
     if settings["sample_stride"] < 1 or settings["history_length"] < 1:
         raise ValueError("History length and stride must be positive")
+    trainer, frozen = load_phase1(phase1_source(config))
     adaptation = adaptation_module(trainer, settings)
     key, init_key, reset_key = jax.random.split(jax.random.PRNGKey(config["seed"]), 3)
     history = jp.zeros(
@@ -214,7 +222,7 @@ def train_phase2(config, output_dir):
                 jp.where(done[:, None], 0.0, executed),
                 next_history,
                 key,
-            ), (history, target)
+            ), (history, target, following.reward, done, done & (following.reward > 0))
 
         return jax.lax.scan(
             body,
@@ -225,11 +233,18 @@ def train_phase2(config, output_dir):
     @jax.jit
     def update(params, optimizer_state, histories, targets):
         def loss(params):
-            return jp.mean((adaptation.apply(params, histories) - targets) ** 2)
+            prediction = adaptation.apply(params, histories)
+            return jp.mean((prediction - targets) ** 2), prediction
 
-        value, gradient = jax.value_and_grad(loss)(params)
+        (value, prediction), gradient = jax.value_and_grad(loss, has_aux=True)(params)
         changes, optimizer_state = optimizer.update(gradient, optimizer_state, params)
-        return optax.apply_updates(params, changes), optimizer_state, value
+        metrics = dict(
+            adaptation_mse=value,
+            gradient_norm=optax.global_norm(gradient),
+            predicted_latent_norm=jp.mean(jp.linalg.norm(prediction, axis=-1)),
+            target_latent_norm=jp.mean(jp.linalg.norm(targets, axis=-1)),
+        )
+        return optax.apply_updates(params, changes), optimizer_state, metrics
 
     histories, targets, records = None, None, []
     writer = SummaryWriter(str(output_dir / "training"))
@@ -238,7 +253,7 @@ def train_phase2(config, output_dir):
             (state, previous, history, key), examples = collect(
                 state, previous, history, key, params, jp.asarray(probability)
             )
-            new_histories, new_targets = jax.device_get(examples)
+            new_histories, new_targets, reward, done, success = jax.device_get(examples)
             new_histories = new_histories[:: settings["sample_stride"]].reshape(
                 (-1, *history.shape[1:])
             )
@@ -263,30 +278,47 @@ def train_phase2(config, output_dir):
             rng = np.random.default_rng(config["seed"] + round_index)
             for _ in range(settings["updates_per_round"]):
                 indices = rng.integers(len(histories), size=settings["batch_size"])
-                params, optimizer_state, loss = update(
+                params, optimizer_state, metrics = update(
                     params, optimizer_state, histories[indices], targets[indices]
                 )
-                losses.append(float(loss))
-            mse = float(np.mean(losses))
+                losses.append(jax.device_get(metrics))
+            updates = {
+                key: float(np.mean([x[key] for x in losses])) for key in losses[0]
+            }
+            mse = updates["adaptation_mse"]
             if not np.isfinite(mse):
                 raise FloatingPointError("Nonfinite RMA distillation loss")
             records.append(
                 dict(
                     round=round_index + 1,
                     student_probability=probability,
-                    adaptation_mse=mse,
                     replay_size=len(histories),
+                    mean_reward=float(np.mean(reward)),
+                    completed_episodes=int(np.sum(done)),
+                    successful_episodes=int(np.sum(success)),
+                    **updates,
                 )
             )
+            transitions = (
+                (round_index + 1) * settings["collection_steps"] * settings["num_envs"]
+            )
+            write_scalars(
+                writer,
+                {
+                    f"Phase2/{name}": value
+                    for name, value in records[-1].items()
+                    if name != "round"
+                },
+                transitions,
+            )
+            # Keep the original round-indexed chart as an explicit legacy alias.
             writer.add_scalar(
                 tag="RMA / Adaptation MSE", value=mse, timestep=round_index + 1
             )
             print(records[-1], flush=True)
         evaluation = evaluate_student(trainer, frozen, adaptation, params, settings)
-        accepted = (
-            evaluation["success_rate"]
-            >= trainer.rl["evaluation_gate"]["success_threshold"]
-        )
+        write_evaluation(writer, evaluation, transitions)
+        accepted = evaluation["success_rate"] >= settings["success_threshold"]
         (output_dir / "adaptation.flax").write_bytes(
             flax.serialization.to_bytes(params)
         )

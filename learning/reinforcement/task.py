@@ -68,6 +68,13 @@ class Task:
         )
         return 2 * (action - low) / (high - low) - 1
 
+    def logging_metrics(self, state):
+        """Return optional physical diagnostics using native task observations."""
+        hook = getattr(self.base, "logging_metrics", None)
+        if hook is None:
+            return {}
+        return hook(state.replace(obs=state.obs[..., : self.observation_size]))
+
     def model_state(self, state):
         """Privileged Markov state, separate from the deployed actor observation."""
         raw = state.replace(obs=state.obs[..., : self.observation_size])

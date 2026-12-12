@@ -44,3 +44,15 @@ Using fresh paths under `/tmp`, not committed run artifacts:
 Full-budget DP/RL convergence, curriculum success and student deployment success
 have not been measured. GPU throughput needs a separate device-specific study.
 Phase-one recovery is implemented; phase-two partial-round recovery is not.
+
+## Diagnostics integration checked on 2026-12-03
+
+The locked Python 3.11 CPU suite reported 172 passed and 11 skipped.
+Ruff lint and formatting checks and both recursive launcher dry runs passed.
+The diagnostics tests cover TensorBoard evaluation series, completed episodes,
+update-weighted losses, recovery, debug mode and the task metrics hook.
+
+A separate CPU check compared the learner before and after the integration
+with identical initial simulator, replay and RNG state. All training-state
+arrays matched exactly at vector steps 2 and 4, covering critic-only warmup
+and subsequent actor updates.

@@ -143,13 +143,69 @@ def test_failed_promotion_and_bootstrap_cannot_be_bypassed():
         calls.append((episodes, seed_start))
         return {"success_rate": 1.0 if len(calls) == 1 else 0.5}, []
 
-    trainer = SimpleNamespace(rl=config["rl"], rollout=rollout)
+    trainer = SimpleNamespace(config=config, rl=config["rl"], rollout=rollout)
     assert not evaluate_gate(trainer, SimpleNamespace(policy_params=()))["accepted"]
     assert len(calls) == 2 and calls[0][1] != calls[1][1]
     with pytest.raises(RuntimeError, match="Reference gate failed"):
         require_success(
             dict(successes=39, episodes=64, success_rate=39 / 64), count=40, rate=0.8
         )
+
+
+@pytest.mark.parametrize(
+    "level,progress,full,accepted",
+    [
+        (0.0, 0.95, 0.95, True),
+        (0.5, 0.95, 0.95, True),
+        (0.5, 1.0, 0.94, False),
+        (1.0, 0.95, 0.99, False),
+        (1.0, 0.95, 1.0, True),
+        (1.0, 0.94, None, False),
+    ],
+)
+def test_curriculum_acceptance_requires_disjoint_100_episode_gate(
+    level, progress, full, accepted
+):
+    from types import SimpleNamespace
+
+    config = compose_workflow("train_recursive_drlr_rma")
+    config["task"]["env"]["domain_level"] = level
+    calls = []
+
+    def rollout(params, *, episodes, seed_start):
+        calls.append((episodes, seed_start))
+        return {"success_rate": progress if len(calls) == 1 else full}, []
+
+    trainer = SimpleNamespace(config=config, rl=config["rl"], rollout=rollout)
+    result = evaluate_gate(trainer, SimpleNamespace(policy_params=()))
+    assert result["accepted"] is accepted
+    gate = config["rl"]["evaluation_gate"]
+    expected = [(100, gate["progress_seed_start"])]
+    if full is not None:
+        expected.append((100, gate["seed_start"]))
+    assert calls == expected
+    assert not set(range(calls[0][1], calls[0][1] + 100)).intersection(
+        range(gate["seed_start"], gate["seed_start"] + 100)
+    )
+
+
+@pytest.mark.parametrize("successes,accepted", [(79, False), (80, True)])
+def test_default_bootstrap_requires_80_of_100(successes, accepted):
+    config = compose_workflow("train_recursive_drlr_rma")
+    gate = config["rl"]["bootstrap"]
+    assert gate["episodes"] == 100
+    summary = dict(successes=successes, episodes=100, success_rate=successes / 100)
+    if accepted:
+        require_success(
+            summary, count=gate["minimum_successes"], rate=gate["minimum_success_rate"]
+        )
+    else:
+        with pytest.raises(RuntimeError, match="Reference gate failed"):
+            require_success(
+                summary,
+                count=gate["minimum_successes"],
+                rate=gate["minimum_success_rate"],
+            )
 
 
 def test_recovery_restores_exact_simulation_replay_rng_and_updates(learner, tmp_path):
@@ -214,7 +270,12 @@ def test_training_resume_preserves_evaluation_schedule_without_repeating_warmup(
         writer,
         **{
             key: saved[key]
-            for key in ("accepted", "next_evaluation", "next_checkpoint")
+            for key in (
+                "accepted",
+                "next_evaluation",
+                "next_checkpoint",
+                "logging_state",
+            )
         },
     )
     assert accepted and calls == [2, 4]
@@ -224,9 +285,9 @@ def test_training_resume_preserves_evaluation_schedule_without_repeating_warmup(
     )  # initial fixture step intentionally had no update
 
 
-@pytest.mark.parametrize("phase2_enabled", [False, True])
+@pytest.mark.parametrize("parent_rate,expected_transitions", [(1.0, 0), (0.99, 4)])
 def test_recursive_handoff_uses_accepted_parent_and_carries_successful_replay(
-    tmp_path, monkeypatch, phase2_enabled
+    tmp_path, monkeypatch, parent_rate, expected_transitions
 ):
     import learning.reinforcement.recursive as module
     import learning.reinforcement.rma as rma
@@ -239,7 +300,7 @@ def test_recursive_handoff_uses_accepted_parent_and_carries_successful_replay(
         minimum_transitions=4, interval_transitions=4
     )
     config["rl"]["handoff"].update(episodes=4, minimum_successes=1)
-    config["runtime"]["phase2_after_each_stage"] = phase2_enabled
+    config["runtime"]["phase2_after_each_stage"] = parent_rate == 1.0
     phase2_calls = []
 
     def phase2(phase2_config, output):
@@ -283,7 +344,7 @@ def test_recursive_handoff_uses_accepted_parent_and_carries_successful_replay(
         "rollout",
         lambda self, params, **kwargs: (
             {
-                "success_rate": 1.0,
+                "success_rate": 1.0 if kwargs.get("capture") else parent_rate,
                 "successes": kwargs["episodes"],
                 "episodes": kwargs["episodes"],
                 "evaluation_policy": "learner_only",
@@ -297,7 +358,7 @@ def test_recursive_handoff_uses_accepted_parent_and_carries_successful_replay(
     first = json.loads((tmp_path / "stage_000/summary.json").read_text())
     second = json.loads((tmp_path / "stage_001/summary.json").read_text())
     assert first["accepted"] and second["accepted"]
-    if phase2_enabled:
+    if config["runtime"]["phase2_after_each_stage"]:
         assert phase2_calls == ["stage_000", "stage_001"]
         assert first["phase2"]["accepted"] is False
         assert second["phase2"]["accepted"] is True
@@ -305,7 +366,8 @@ def test_recursive_handoff_uses_accepted_parent_and_carries_successful_replay(
     else:
         assert phase2_calls == []
         assert "phase2" not in first
-    assert second["transitions"] == 0  # inherited actor passed its learner gate
+    # Even a 99% inherited parent must train at the final configured level (0.5).
+    assert second["transitions"] == expected_transitions
     with np.load(tmp_path / "stage_001/reference_replay.npz") as data:
         assert len(data["reward"]) == 4
     parent = json.loads((tmp_path / "stage_001/reference.json").read_text())[
@@ -335,8 +397,9 @@ def test_phase2_stage_selection_requires_an_accepted_learner(tmp_path):
     assert phase1_source(config) == stage
 
 
+@pytest.mark.parametrize("student_rate", [1.0, 0.99])
 def test_phase2_trains_adapter_only_and_reloads_student_with_executed_feedback(
-    learner, tmp_path, monkeypatch
+    learner, tmp_path, monkeypatch, student_rate
 ):
     import flax.serialization
 
@@ -348,10 +411,13 @@ def test_phase2_trains_adapter_only_and_reloads_student_with_executed_feedback(
     output.mkdir()
     state = learner.initialize()
     learner.config["task"]["env"]["domain_level"] = 0.5
+    # A previously accepted actor can be adapted under the new student gate.
+    del learner.config["rl"]["evaluation_gate"]["final_success_threshold"]
     learner.save_actor(source / "accepted_actor.flax", state)
     (source / "summary.json").write_text(json.dumps({"accepted": True}))
     original = (source / "accepted_actor.flax").read_bytes()
     config = compose_workflow("train_recursive_rma_phase2")
+    assert config["rma"]["evaluation_episodes"] == 100
     config["phase1_job"] = str(source.parent)
     config["rma"]["phase1_stage"] = 3
     config["rma"].update(
@@ -362,22 +428,49 @@ def test_phase2_trains_adapter_only_and_reloads_student_with_executed_feedback(
         batch_size=4,
         replay_capacity=16,
         sample_stride=1,
-        evaluation_episodes=2,
     )
 
     def evaluate(trainer, frozen, adaptation, params, settings):
         assert flax.serialization.to_bytes(frozen) == original
         assert trainer.config["task"]["env"]["domain_level"] == 0.5
         return dict(
-            episodes=2,
-            success_rate=1.0,
+            episodes=settings["evaluation_episodes"],
+            success_rate=student_rate,
             evaluation_policy="learner_only",
             conditioning="observable_history",
         )
 
     # Isolate export/gate plumbing; this unit fixture does not claim learned success.
     monkeypatch.setattr(module, "evaluate_student", evaluate)
+    if student_rate < 1.0:
+        with pytest.raises(RuntimeError, match="failed its held-out acceptance gate"):
+            module.train_phase2(config, output)
+        metadata = json.loads((output / "policy.json").read_text())
+        assert not metadata["config"]["accepted"]
+        with pytest.raises(ValueError, match="did not pass"):
+            load_rma_policy(
+                checkpoint=output / "adaptation.flax",
+                config=metadata["config"],
+                deterministic=True,
+            )
+        return
     module.train_phase2(config, output)
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    events = EventAccumulator(str(output / "training")).Reload()
+    for tag in (
+        "Phase2/student_probability",
+        "Phase2/replay_size",
+        "Phase2/mean_reward",
+        "Phase2/completed_episodes",
+        "Phase2/successful_episodes",
+        "Phase2/adaptation_mse",
+        "Phase2/gradient_norm",
+        "Phase2/predicted_latent_norm",
+        "Phase2/target_latent_norm",
+    ):
+        assert [point.step for point in events.Scalars(tag)] == [4, 8]
+    assert events.Scalars("Evaluation / Success rate")[-1].value == 1.0
     assert (source / "accepted_actor.flax").read_bytes() == original
     metadata = json.loads((output / "policy.json").read_text())
     policy = load_rma_policy(

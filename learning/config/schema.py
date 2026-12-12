@@ -110,17 +110,18 @@ class DRLR2Config:
         default_factory=lambda: {
             "interval_transitions": 5000000,
             "minimum_transitions": 5000000,
-            "episodes": 512,
+            "episodes": 100,
             "progress_episodes": 100,
             "batch_size": 128,
             "success_threshold": 0.95,
+            "final_success_threshold": 1.0,
             "seed_start": 2026090900,
             "progress_seed_start": 2027090900,
         }
     )
     bootstrap: dict[str, Any] = field(
         default_factory=lambda: {
-            "episodes": 64,
+            "episodes": 100,
             "minimum_successes": 40,
             "minimum_success_rate": 0.8,
             "seed_start": 10000,
@@ -182,6 +183,9 @@ class NotificationConfig:
 @dataclass
 class RuntimeConfig:
     phase2_after_each_stage: bool = False
+    metric_detail: str = "essential"
+    log_interval_transitions: int = 20000
+    log_per_dimension_diagnostics: bool = True
     device: str = "cpu"
     data_root: str = "data"
     runs_root: str = "runs"

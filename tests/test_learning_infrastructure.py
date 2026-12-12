@@ -86,7 +86,8 @@ def test_recursive_launcher_loads_separate_phase2_recipe(tmp_path, monkeypatch):
         )
         launcher.run_recursive(resolved_mapping(config), tmp_path)
     assert captured["output_dir"] == tmp_path
-    assert captured["rma"]["evaluation_episodes"] == 512
+    assert captured["rma"]["evaluation_episodes"] == 100
+    assert captured["rma"]["success_threshold"] == 1.0
     assert captured["rma"]["probabilities"][-1] == 1.0
 
 

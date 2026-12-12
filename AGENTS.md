@@ -1,8 +1,9 @@
-# Research template
+# DRL test lab
 
-This checkout is an independent research template. Its supported learning task
-is WorkbenchReach, not the parent insertion project's force task. Read README.md
-and docs/canonical-learning-setup.md before changing learning contracts.
+This checkout uses `drl-sys-lab` as its upstream baseline. WorkbenchReach is the
+supported baseline learning task. Read README.md and
+docs/canonical-learning-setup.md before changing learning contracts. Keep
+experiments isolated and track additional learning methods in notes/README.md.
 
 - The sole phase-one recipe is configs/train_recursive_drlr_rma.yaml. Keep RMA
   history adaptation separate in configs/train_recursive_rma_phase2.yaml.
@@ -25,3 +26,10 @@ and docs/canonical-learning-setup.md before changing learning contracts.
   changes. Document intentional differences from the saved upstream evidence.
 - The worked example uses 0.5 ms physics and 2 ms control. A different research
   task may declare other explicit timing through its versioned contract.
+
+- Default diagnostics in `learning/reinforcement/diagnostics.py` are part of the
+  template infrastructure. Preserve readable scalar tags, completed-episode
+  accounting, rolling outcome recovery and learner-only versus assisted/progress
+  evaluation separation when adapting the task. Keep logging controls in runtime
+  settings; do not alter learning schedules or RNG to add plots. Supply optional
+  physical quantities through the task's pure `logging_metrics(state)` hook.

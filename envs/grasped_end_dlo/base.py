@@ -24,8 +24,10 @@ from envs.grasped_end_dlo.constants import (
     RESET_ROT_MIN,
 )
 from envs.grasped_end_dlo.dlo import (
+    apply_bernstein_pre_curvature,
     apply_random_pre_curvature,
     cable_ball_joint_qpos_adrs,
+    cable_segment_lengths,
 )
 from envs.grasped_end_dlo.observations import (
     mj_site_observation,
@@ -87,6 +89,21 @@ class GraspedEndDloBase(mjx_env.MjxEnv, ABC):
                 f"Invalid MJX impl {self._config.impl!r}; expected jax, warp, or c."
             )
 
+        mode = self._config.get("curvature_mode", "bernstein_v1")
+        if mode not in {"bernstein_v1", "angle_v1"}:
+            raise ValueError(f"Unsupported curvature_mode {mode!r}")
+        limit = float(self._config.get("curvature_bernstein_limit_per_m", 5.0))
+        if not np.isfinite(limit) or limit <= 0:
+            raise ValueError(
+                "curvature_bernstein_limit_per_m must be finite and positive"
+            )
+        if (
+            self._config.get("initial_curvature_randomization", True)
+            and mode == "bernstein_v1"
+            and not self._config.get("curvature_update_ref", True)
+        ):
+            raise ValueError("Bernstein curvature requires matching spring references")
+
         bounds = (
             ("reset_pos", RESET_POS_MIN, RESET_POS_MAX),
             ("reset_rot", RESET_ROT_MIN, RESET_ROT_MAX),
@@ -123,7 +140,11 @@ class GraspedEndDloBase(mjx_env.MjxEnv, ABC):
         )
 
         self._initial_curvature_randomization = bool(
-            config.get("initial_curvature_randomization", False)
+            config.get("initial_curvature_randomization", True)
+        )
+        self._curvature_mode = config.get("curvature_mode", "bernstein_v1")
+        self._bernstein_limit = float(
+            config.get("curvature_bernstein_limit_per_m", 5.0)
         )
         self._curvature_theta_min = float(
             config.get("curvature_theta_min", np.deg2rad(45.0))
@@ -209,6 +230,11 @@ class GraspedEndDloBase(mjx_env.MjxEnv, ABC):
             self._cable_free_qpos_adr = int(model.jnt_qposadr[cable_free_id])
 
         self._cable_joint_qpos_adrs = cable_ball_joint_qpos_adrs(model)
+        if (
+            self._initial_curvature_randomization
+            and self._curvature_mode == "bernstein_v1"
+        ):
+            self._cable_segment_lengths = cable_segment_lengths(model)
 
     # -------------------------------------------------------------------------
     # Reset and step.
@@ -241,18 +267,34 @@ class GraspedEndDloBase(mjx_env.MjxEnv, ABC):
         curvature_info: dict[str, jax.Array] = {}
         if self._initial_curvature_randomization:
             assert curvature_key is not None
-            model, qpos, theta, phi = apply_random_pre_curvature(
-                model,
-                qpos,
-                curvature_key,
-                cable_joint_qpos_adrs=self._cable_joint_qpos_adrs,
-                theta_min=self._curvature_theta_min,
-                theta_max=self._curvature_theta_max,
-                phi_min=self._curvature_phi_min,
-                phi_max=self._curvature_phi_max,
-                update_ref=self._curvature_update_ref,
-            )
-            curvature_info = {"curvature_theta": theta, "curvature_phi": phi}
+            if self._curvature_mode == "bernstein_v1":
+                coefficients = jax.random.uniform(
+                    curvature_key,
+                    (4,),
+                    minval=-self._bernstein_limit,
+                    maxval=self._bernstein_limit,
+                )
+                model, qpos = apply_bernstein_pre_curvature(
+                    model,
+                    qpos,
+                    coefficients,
+                    cable_joint_qpos_adrs=self._cable_joint_qpos_adrs,
+                    segment_lengths=self._cable_segment_lengths,
+                )
+                curvature_info = {"curvature_bernstein_coefficients": coefficients}
+            else:
+                model, qpos, theta, phi = apply_random_pre_curvature(
+                    model,
+                    qpos,
+                    curvature_key,
+                    cable_joint_qpos_adrs=self._cable_joint_qpos_adrs,
+                    theta_min=self._curvature_theta_min,
+                    theta_max=self._curvature_theta_max,
+                    phi_min=self._curvature_phi_min,
+                    phi_max=self._curvature_phi_max,
+                    update_ref=self._curvature_update_ref,
+                )
+                curvature_info = {"curvature_theta": theta, "curvature_phi": phi}
 
         data = self._set_reset_pose(model, data, qpos, position_delta, reset_rotation)
         obs, pose_metrics = self._observation_and_pose_metrics(model, data)

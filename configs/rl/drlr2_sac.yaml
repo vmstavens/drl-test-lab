@@ -43,14 +43,17 @@ training_execution: fused
 evaluation_gate:
   interval_transitions: 5000000
   minimum_transitions: 5000000
-  episodes: 512
+  episodes: 100
   progress_episodes: 100
   batch_size: 128
+  # Screening and intermediate-level acceptance.
   success_threshold: 0.95
+  # Acceptance at the last configured curriculum level.
+  final_success_threshold: 1.0
   seed_start: 2026090900
   progress_seed_start: 2027090900
 bootstrap:
-  episodes: 64
+  episodes: 100
   minimum_successes: 40
   minimum_success_rate: 0.8
   seed_start: 10000

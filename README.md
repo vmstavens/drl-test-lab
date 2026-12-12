@@ -1,10 +1,11 @@
-# Research workbench
+# DRL test lab
 
-A runnable MuJoCo/MJX research template with demonstration collection, temporal
-Diffusion Policy training, recursive DRLR with successful-reference replay, and
-separate RMA history adaptation. The small `WorkbenchReach` task exercises the
-complete pipeline without external assets or an existing dataset. The DLO
-insertion environment remains available as an additional simulation example.
+A MuJoCo/MJX workbench for testing learning ideas on top of `drl-sys-lab`. Its
+shared baseline tracks `drl-sys-lab` revision `4213ce9` and provides demonstration
+collection, temporal Diffusion Policy training, recursive DRLR with successful
+reference replay, and separate RMA history adaptation. `WorkbenchReach` exercises
+the complete pipeline without external assets or an existing dataset. The DLO
+simulation example uses [Bernstein rest-curvature resets](envs/README.md#dlo-rest-curvature).
 
 The learning recipe comes from the saved successful upstream insertion run,
 with explicit task and implementation differences documented in
@@ -72,10 +73,13 @@ uv run --no-sync python -m workflows.train_recursive_drlr_rma \
   hydra.run.dir=runs/recursive
 ```
 
-The launcher first requires 40 successful DP rollouts and at least 80% success
-in 64 attempts. Only learner-only evaluation can accept an actor. An accepted
-actor becomes the initializer and frozen reference of the next domain level;
-successful replay is retained. A failed gate stops recursion.
+The launcher first requires at least 80 successful DP rollouts in 100 attempts.
+A separate 100-episode progress screen at 95% triggers learner-only promotion
+evaluation. Promotion requires at least 95 successes in 100 episodes at
+intermediate levels and all 100 at the final level. An accepted actor initializes
+the next domain level and supplies its frozen reference. Successful replay is
+retained. Recursion stops if the stage exhausts its training budget before
+passing promotion.
 
 To train a separate history policy after each accepted stage, enable the
 optional recursive-run flag:
@@ -113,10 +117,9 @@ uv run --no-sync python -m workflows.train_recursive_rma_phase2 \
 This selects `stage_010`, with the actor and domain from that stage. It can run
 after the stage has been accepted, even while later stages are unfinished. The
 phase-two workflow rejects stages that did not pass the phase-one learner gate.
-Only the history encoder learns in phase two. Its final evaluation runs the
-student alone. A bundle that fails that evaluation cannot be loaded for
-deployment. `workflows.train_drlr2` is an alias for the canonical recipe, not a
-second learning preset.
+Only the history encoder learns in phase two. Its final evaluation requires 100
+successes in 100 student-only episodes. Deployment requires a passing bundle.
+`workflows.train_drlr2` is an alias for the canonical phase-one recipe.
 
 ## Inspect, evaluate and record
 
@@ -148,6 +151,26 @@ See [the tools guide](tools/README.md) for throughput benchmarking and recovery,
 [the publication guide](docs/publication.md) for reproducible comparisons, and
 [TEMPLATE.md](TEMPLATE.md) for adapting the task boundary to a new project.
 
+## Default TensorBoard diagnostics
+
+Recursive training writes reward, completed-episode, replay, policy selection,
+actor/critic and throughput metrics to each stage's `training/` directory.
+View them with `uv run --no-sync tensorboard --logdir runs/recursive`.
+
+- `Evaluation / …` reports full learner-only evaluation, including the initial
+  check of an inherited parent. `Progress evaluation / …` reports the screening
+  episodes. `Training outcomes (mixed, last 100 episodes) / …` includes
+  reference-assisted episodes.
+- `Which / Actor` records how often the trainer selected the teacher.
+  `Selection / Learner probability` records how often it selected the learner.
+- `runtime.metric_detail=debug` enables detailed input and action statistics.
+  `runtime.log_per_dimension_diagnostics=false` hides the per-channel plots.
+  `runtime.metric_detail=off` suppresses phase-one training diagnostics.
+
+History adaptation logs collection and optimizer statistics under `Phase2/…`
+and the final student-only evaluation under `Evaluation / …`. See the
+[logging definitions and recovery behavior](docs/canonical-learning-setup.md#logging-semantics).
+
 ## Repository layout
 
 `envs/` owns simulation; `learning/` owns algorithms and data; `workflows/` has
@@ -155,10 +178,11 @@ thin Hydra launchers; `configs/` contains the versioned experiment recipe.
 `data/` and `runs/` hold ignored generated artifacts. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for verification commands.
 
-## Independent research methods
+## Additional learning methods
 
-This repository also hosts isolated implementations of new papers, with shared
-simulation contracts and evaluation tools. The first additional track is
+The [additional methods index](notes/README.md) tracks SuperMimic, FlashSAC, and
+SuperSample. The experiments share the baseline simulation contracts and
+evaluation tools. The implemented track is
 [SuperMimic-style learned dynamics and analytic policy gradients](docs/methods/supermimic.md),
 including simulator/model PPO comparisons, LEAP hand benchmarks, and separate
 visual DAgger and direct RGB experiments. Preview it with:
@@ -166,9 +190,6 @@ visual DAgger and direct RGB experiments. Preview it with:
 ```bash
 uv run --no-sync python -m workflows.train_supermimic
 ```
-
-See the [paper index](notes/README.md). Each method must establish its own learning
-results; the canonical DRLR/RMA recipe remains unchanged.
 
 For the unmodified Playground LEAP reorientation reference, a separate launcher
 uses official Brax PPO and Playground's 200M-step recipe:

@@ -12,6 +12,8 @@ remain available for simulation and tooling exploration.
    `learning_contract`, `info['privileged']`, `info['steps']` and
    `info['executed_action']` (physical commands after clipping/filtering).
    For scripted collection also supply `expert(observation)`.
+   For an optional bounded distribution that shifts with curriculum progress,
+   see [curriculum sampling](docs/curriculum-sampling.md).
 3. Declare a task config and one contract: observation/factor layout, coordinate
    frame, action bounds and units, control and simulation intervals,
    preprocessing identity and executed-history semantics.
@@ -27,7 +29,15 @@ remain available for simulation and tooling exploration.
 7. Run RMA history adaptation separately, using an accepted phase-one actor.
    Only the history adapter learns. Keep history spacing in physical seconds
    explicit when changing control timing.
-8. Remove unused example assets/configs after the replacement works. Keep
+8. Retain the default shared TensorBoard diagnostics when replacing the example.
+   The general metrics require no task-specific wiring. Optionally implement a
+   pure `logging_metrics(state)` method returning scalar physical diagnostics with
+   complete labels/units, aggregated across worlds; it receives native task
+   observations through `Task`. Supply `info['logging_failure']` if explicit
+   physical failure must take precedence over a simultaneous timeout in plots.
+   Do not synthesize unavailable sensors or change termination to add logging.
+   See [the logging guide](README.md#default-tensorboard-diagnostics).
+9. Remove unused example assets/configs after the replacement works. Keep
    algorithms in `learning/`, simulation in `envs/`, experiments in `configs/`
    and thin launchers in `workflows/`.
 

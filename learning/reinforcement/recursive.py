@@ -18,6 +18,7 @@ from learning.reinforcement.crash_recovery import (
     load_recovery,
     save_recovery,
 )
+from learning.reinforcement.diagnostics import TrainingLogger, write_evaluation
 from learning.reinforcement.drlr2 import Trainer, replay_from_paths
 from learning.reinforcement.policy_rollouts import make_policy_rollout_runner
 from learning.reinforcement.task import Task
@@ -61,6 +62,13 @@ def collect_bootstrap(trainer):
     return summary, replay_from_paths(paths)
 
 
+def promotion_threshold(config):
+    gate = config["rl"]["evaluation_gate"]
+    if config["task"]["env"]["domain_level"] == config["recursive"]["levels"][-1]:
+        return gate["final_success_threshold"]
+    return gate["success_threshold"]
+
+
 def evaluate_gate(trainer, state):
     """Progress never substitutes for the disjoint full learner-only gate."""
     gate = trainer.rl["evaluation_gate"]
@@ -75,7 +83,7 @@ def evaluate_gate(trainer, state):
         state.policy_params, episodes=gate["episodes"], seed_start=gate["seed_start"]
     )
     return {
-        "accepted": full["success_rate"] >= gate["success_threshold"],
+        "accepted": full["success_rate"] >= promotion_threshold(trainer.config),
         "progress": progress,
         "promotion": full,
     }
@@ -111,6 +119,7 @@ def run_learning(
     accepted=False,
     next_evaluation=None,
     next_checkpoint=None,
+    logging_state=None,
 ):
     budget = resolve_training_budget(trainer.rl, num_envs=trainer.rl["num_envs"])
     gate = trainer.rl["evaluation_gate"]
@@ -125,6 +134,8 @@ def run_learning(
     reference_hash = hashlib.sha256(
         (directory / "reference_replay.npz").read_bytes()
     ).hexdigest()
+    logger = TrainingLogger(writer, trainer, saved=logging_state)
+    logger.start(state, restored=logging_state is not None)
     while not accepted and int(state.vector_steps) < budget.vector_steps:
         steps = min(
             trainer.rl["chunk_steps"],
@@ -135,27 +146,23 @@ def run_learning(
         transitions = int(state.vector_steps) * trainer.rl["num_envs"]
         if not all(np.isfinite(np.asarray(value)).all() for value in metrics.values()):
             raise FloatingPointError("Nonfinite training metric")
-        for name, value in metrics.items():
-            writer.add_scalar(
-                tag=f"Training assisted / {name}",
-                value=float(value),
-                timestep=transitions,
-            )
-        writer.add_scalar(
-            tag="Entropy / Temperature",
-            value=float(jp.exp(state.log_alpha)),
-            timestep=transitions,
-        )
+        logger.observe(metrics, steps)
+        logger.flush(state)
         if transitions >= next_evaluation:
             result = evaluate_gate(trainer, state)
             (directory / "evaluation.json").write_text(json.dumps(result, indent=2))
             accepted = result["accepted"]
+            logger.flush(state, force=True)
+            write_evaluation(
+                writer, result["progress"], transitions, prefix="Progress evaluation"
+            )
             writer.add_scalar(
                 tag="Learner evaluation / Progress success",
                 value=result["progress"]["success_rate"],
                 timestep=transitions,
             )
             if "promotion" in result:
+                write_evaluation(writer, result["promotion"], transitions)
                 writer.add_scalar(
                     tag="Learner evaluation / Promotion success",
                     value=result["promotion"]["success_rate"],
@@ -167,6 +174,7 @@ def run_learning(
                 directory / "recovery.zip",
                 state,
                 dict(
+                    logging_state=logger.state(),
                     reference_hash=reference_hash,
                     reference_fingerprint=trainer.reference.fingerprint,
                     accepted=accepted,
@@ -182,10 +190,12 @@ def run_learning(
             f"Training: {transitions}/{budget.transitions} transitions",
             flush=True,
         )
+    logger.flush(state, force=True)
     save_recovery(
         directory / "recovery.zip",
         state,
         dict(
+            logging_state=logger.state(),
             accepted=accepted,
             reference_hash=reference_hash,
             reference_fingerprint=trainer.reference.fingerprint,
@@ -210,6 +220,8 @@ def train_recursive(config, output_dir, *, phase2_settings=None):
         or any(b <= a for a, b in zip(levels, levels[1:], strict=False))
     ):
         raise ValueError("Recursive levels must start at zero and strictly increase")
+    if not 0 < config["rl"]["evaluation_gate"]["final_success_threshold"] <= 1:
+        raise ValueError("Final learner acceptance threshold must be in (0, 1]")
     reference = None
     parent = None
     successful_replay = None
@@ -283,7 +295,10 @@ def train_recursive(config, output_dir, *, phase2_settings=None):
                     episodes=gate["episodes"],
                     seed_start=gate["seed_start"],
                 )
-                accepted = initial["success_rate"] >= gate["success_threshold"]
+                accepted = initial["success_rate"] >= promotion_threshold(stage)
+                write_evaluation(
+                    writer, initial, int(state.vector_steps) * trainer.rl["num_envs"]
+                )
                 (directory / "initial_evaluation.json").write_text(
                     json.dumps(initial, indent=2)
                 )
@@ -305,6 +320,7 @@ def train_recursive(config, output_dir, *, phase2_settings=None):
                     key: saved[key]
                     for key in ("accepted", "next_evaluation", "next_checkpoint")
                 }
+                schedule["logging_state"] = saved.get("logging_state")
             else:
                 schedule["accepted"] = accepted
             state, accepted = run_learning(

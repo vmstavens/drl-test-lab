@@ -88,6 +88,76 @@ applying configured reset-position, reset-rotation, and optional curvature
 randomization. A missing configured keyframe is an environment-construction
 error rather than silently falling back to another state.
 
+### DLO rest curvature
+
+The MJX reset can use the keyframe shape, an angle-based shape, or the default
+Bernstein shape. These are actual MuJoCo renders of MJX resets before stepping;
+root position and rotation offsets are set to zero to show the shape changes.
+The example colors are adjusted for visibility.
+
+![Keyframe, angle and Bernstein DLO reset examples](../docs/figures/dlo-initialization-examples.png)
+
+From left: the unchanged keyframe; a 60° angle around local Z; and a Bernstein
+sample with seed 23 and coefficients `[2.30, -0.57, 3.71, -0.55]` 1/m. The
+examples are individual resets, not evidence of valid or collision-free starts.
+
+```python
+from envs.grasped_end_dlo.insert.config import default_config
+
+config = default_config()  # Bernstein, enabled by default
+config.curvature_bernstein_limit_per_m = 5.0
+
+# To choose the keyframe shape instead:
+config.initial_curvature_randomization = False
+
+# Or, for the older angle sampler:
+config.initial_curvature_randomization = True
+config.curvature_mode = "angle_v1"
+config.curvature_theta_min = 0.7854  # radians, 45 degrees
+config.curvature_theta_max = 1.0472  # radians, 60 degrees
+config.curvature_phi_min = 0.0  # radians
+config.curvature_phi_max = 6.2832  # radians, approximately 2 pi
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `initial_curvature_randomization` | When false, retain the keyframe's joint shape; position and rotation randomization still apply. |
+| `curvature_mode` | `bernstein_v1` (default) or `angle_v1` when curvature randomization is enabled. |
+| `curvature_bernstein_limit_per_m` | Each of four coefficients is sampled independently and uniformly between minus and plus this positive limit; default 5 1/m. |
+| `curvature_theta_min/max` | Angle sampler's total rotation magnitude in radians; default 45–60°. |
+| `curvature_phi_min/max` | Angle sampler's direction in radians; default 0–2π. It rotates about local Y/Z, so directions with a Y component include twist along the cable's local +Y axis. |
+| `curvature_update_ref` | In angle mode, also set the spring rest shape to the initial pose (default true). Bernstein requires this to be true. |
+| `reset_pos_min/max`, `reset_rot_min/max` | Per-axis uniform position offsets in metres (default ±0.05 m) and rotation-vector components in radians (default ±15°). |
+
+For Bernstein, the four coefficients are `[x1, x2, z1, z2]` in 1/m. Each
+pair weights two cubic basis functions for bending about the cable's local X or
+Z axis. The figure below shows the weights and the profile of the rendered
+sample. Both profile components are zero at the endpoints; joint rotations
+use the local curvature times segment length. The initial pose and episode's
+spring reference match. Retrieve the coefficients from
+`state.info["curvature_bernstein_coefficients"]`.
+
+![Bernstein basis functions and the rendered sample's curvature](../docs/figures/dlo-bernstein-profile.png)
+
+Static and CPU viewer modes load the keyframe; use `--mode mjx` to view the
+randomized resets. To regenerate these images, install the optional publication
+dependencies and run the rendering script with a working EGL installation:
+
+```bash
+uv sync --frozen --inexact --extra publication
+MUJOCO_GL=egl JAX_PLATFORMS=cpu uv run --no-sync python -m tools.render_dlo_initialization --output docs/figures
+```
+
+This adapts the Bernstein basis and pose/rest convention from
+`dlo-insertion-lab` (`envs/grasped_end_dlo/insert/curvature.py`), with no runtime
+dependency. Unlike that workcell's finite, pre-screened profile bank, the
+template draws coefficients continuously per reset and does not screen for
+collisions, visibility, or physical feasibility. It also does not establish a
+tracker-to-material-frame calibration or a learning/normalization contract for
+these coefficients. The DLO remains a simulation example; validate the reset
+distribution and define task-specific observation and checkpoint contracts
+before training. The `WorkbenchReach` learning default is unchanged.
+
 `GraspedEndDloBase` cannot be instantiated directly. Concrete tasks implement
 the model-building hook and may override task-specific conditions while
 inheriting the shared lifecycle and rendering API.

@@ -1,12 +1,14 @@
-# Research papers
+# Additional learning methods
 
-This repository is a test bench for independent methods. Keeping a paper here
-records what was read; it does not imply a reproduction or a learning result.
+Experiments built on the `drl-sys-lab` baseline. The baseline recipe is documented
+in the [canonical learning setup](../docs/canonical-learning-setup.md).
 
-| Paper | Local source | Implementation and experiment notes |
+| Method | Status | References |
 | --- | --- | --- |
-| SuperMimic: Scaling Humanoid Whole-Body Control with One Differentiable World Model, Liao et al., arXiv:2610.28480v1, 20 October 2026 | [super-mimic.pdf](super-mimic.pdf) | [Method, benchmark contracts and roadmap](../docs/methods/supermimic.md) |
+| SuperMimic | Implemented and piloted on Playground. The documented October campaign missed its full targets. | Liao et al. (2026), [paper](https://arxiv.org/abs/2610.28480v1), [local PDF](super-mimic.pdf), [authors' project](https://supermimic.github.io/), [method and campaign notes](../docs/methods/supermimic.md) |
+| FlashSAC | Queued for testing. | Kim et al. (2026), [paper](https://arxiv.org/abs/2604.04539), [official implementation](https://github.com/Holiday-Robot/FlashSAC) |
+| SuperSample | Planned original experiment. | |
 
-The authors' project is https://supermimic.github.io/. The local PDF is the source
-for this implementation's method notes, including sections 3 and appendices A–D.
-Preserve original attribution and any applicable distribution terms for papers.
+The local SuperMimic PDF is the source for this implementation's method notes,
+including section 3 and appendices A–D. Preserve original attribution and any
+applicable distribution terms for papers.
