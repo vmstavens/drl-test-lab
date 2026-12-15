@@ -1,0 +1,42 @@
+{
+  "num_envs": [1024],
+  "start_seed": 1,
+  "max_seeds": 3,
+  "hours": 24,
+  "update_reference_num_envs": 1024,
+  "warmup_gradient_steps": 8,
+  "warmup_batch_size": 512,
+  "screening_variants": ["u2-b512", "u2-b4096", "u4-b2048", "u8-b1024", "u16-b512"],
+  "wall_time_variants": ["u2-b4096", "u16-b512"],
+  "variants": {
+    "u2-b512": {"gradient_steps": 2, "batch_size": 512},
+    "u2-b4096": {"gradient_steps": 2, "batch_size": 4096},
+    "u2-b4096-wide": {
+      "gradient_steps": 2,
+      "batch_size": 4096,
+      "actor_hidden_sizes": [512, 512],
+      "critic_hidden_sizes": [768, 768, 768, 768, 192]
+    },
+    "u2-b4096-wide-lr1e4": {
+      "gradient_steps": 2,
+      "batch_size": 4096,
+      "actor_hidden_sizes": [512, 512],
+      "critic_hidden_sizes": [768, 768, 768, 768, 192],
+      "actor_learning_rate": 0.0001
+    },
+    "u2-b4096-flash-critic-lr1e4": {
+      "gradient_steps": 2,
+      "batch_size": 4096,
+      "actor_hidden_sizes": [512, 512],
+      "actor_learning_rate": 0.0001,
+      "flash_critic": {"width": 256, "blocks": 2, "bins": 101}
+    },
+    "u4-b2048": {"gradient_steps": 4, "batch_size": 2048},
+    "u8-b1024": {"gradient_steps": 8, "batch_size": 1024},
+    "u16-b512": {"gradient_steps": 16, "batch_size": 512},
+    "u2-b1024": {"gradient_steps": 2, "batch_size": 1024},
+    "u2-b2048": {"gradient_steps": 2, "batch_size": 2048},
+    "u4-b512": {"gradient_steps": 4, "batch_size": 512},
+    "u8-b512": {"gradient_steps": 8, "batch_size": 512}
+  }
+}

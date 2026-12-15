@@ -120,6 +120,7 @@ def run_learning(
     next_evaluation=None,
     next_checkpoint=None,
     logging_state=None,
+    on_chunk=None,
 ):
     budget = resolve_training_budget(trainer.rl, num_envs=trainer.rl["num_envs"])
     gate = trainer.rl["evaluation_gate"]
@@ -186,6 +187,8 @@ def run_learning(
             )
             trainer.save_actor(directory / "latest_actor.flax", state)
             next_checkpoint += trainer.rl["checkpoint_interval_transitions"]
+        if on_chunk is not None:
+            on_chunk(state, transitions)
         print(
             f"Training: {transitions}/{budget.transitions} transitions",
             flush=True,

@@ -1,0 +1,12 @@
+{
+  "native_commit": "2a2ec02424dfc9d639fe3f122a6f10447c04c609",
+  "seeds": [6, 7],
+  "confirmation_seeds": [8, 9, 10, 11, 12, 13],
+  "num_envs": 256,
+  "batch_size": 512,
+  "transition_cap": 100000000,
+  "evaluation_interval_transitions": 5000000,
+  "smoke_transition_cap": 1012480,
+  "reference_refresh": false,
+  "promotion_threshold": 0.95
+}

@@ -5,6 +5,7 @@ reference is a pure callable over Task's explicit observable/controller state.
 """
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,7 +18,9 @@ import numpy as np
 import optax
 
 from learning.reinforcement.diagnostics import UPDATE_KEYS
+from learning.reinforcement.flashsac_critic import FlashSACCritic
 from learning.reinforcement.policy_rollouts import make_policy_rollout_runner
+from learning.reinforcement.supersample import weighted_admission_mask
 
 
 class Actor(nn.Module):
@@ -131,6 +134,7 @@ class TrainState:
     rng: object
     vector_steps: object
     updates: object
+    admission_counts: object = None
 
 
 def empty_replay(capacity, width, action_size):
@@ -162,9 +166,27 @@ def empty_update_metrics():
 
 
 class Trainer:
-    def __init__(self, config, task, reference, *, center, scale):
+    def __init__(
+        self,
+        config,
+        task,
+        reference,
+        *,
+        center,
+        scale,
+        replay_admission=None,
+        replay_admission_count=None,
+        profile_optimizer=False,
+        target_reference=None,
+    ):
         self.config, self.task, self.reference = config, task, reference
         self.rl = config["rl"]
+        self.replay_admission = replay_admission
+        self.replay_admission_count = replay_admission_count
+        self.optimizer_scope = jax.named_scope if profile_optimizer else nullcontext
+        self.target_reference = (
+            reference if target_reference is None else target_reference
+        )
         self.center, self.scale = (
             jp.asarray(center),
             jp.maximum(jp.asarray(scale), 0.001),
@@ -177,14 +199,48 @@ class Trainer:
         self.width = self.o + self.a + self.f
         if self.f != len(task.contract.privileged_layout):
             raise ValueError("Privileged factor layout differs from the learner")
+        self.warmup_batch_size = self.rl.get("warmup_batch_size", self.rl["batch_size"])
+        self.warmup_gradient_steps = self.rl.get("warmup_gradient_steps", 1)
         if (
             self.rl["batch_size"] < 2
+            or type(self.warmup_batch_size) is not int
+            or self.warmup_batch_size < 2
             or self.rl["gradient_steps"] < 1
+            or type(self.warmup_gradient_steps) is not int
+            or self.warmup_gradient_steps < 1
             or self.rl["memory_size"] < self.rl["num_envs"]
         ):
             raise ValueError("Batch, updates and replay capacity must support training")
         if self.rl["warmup_vector_steps"] < 0:
             raise ValueError("Warmup cannot be negative")
+        if replay_admission is not None and not self.rl["warmup_vector_steps"]:
+            raise ValueError(
+                "Selective replay requires an unfiltered warmup to seed replay"
+            )
+        num_envs = self.rl["num_envs"]
+        if replay_admission_count is not None and (
+            replay_admission is None
+            or type(replay_admission_count) is not int
+            or not 1 <= replay_admission_count <= num_envs
+        ):
+            raise ValueError(
+                "A fixed replay admission count needs a scorer and valid count"
+            )
+        self.update_reference_num_envs = self.rl.get(
+            "update_reference_num_envs", num_envs
+        )
+        if (
+            type(self.update_reference_num_envs) is not int
+            or self.update_reference_num_envs < 1
+        ):
+            raise ValueError(
+                "The update schedule reference width must be a positive integer"
+            )
+        self.max_updates_per_step = (
+            num_envs * max(self.rl["gradient_steps"], self.warmup_gradient_steps)
+            + self.update_reference_num_envs
+            - 1
+        ) // self.update_reference_num_envs
         gate = self.rl["evaluation_gate"]
         if (
             not 0 < gate["success_threshold"] <= 1
@@ -222,15 +278,41 @@ class Trainer:
             self.rl["minimum_action_std"],
             self.rl["maximum_action_std"],
         )
-        self.critic = TwinQ(
-            tuple(self.rl["critic_hidden_sizes"]), self.rl["critic_layer_norm"]
-        )
+        flash_critic = self.rl.get("flash_critic")
+        self.use_flash_critic = flash_critic is not None
+        if self.use_flash_critic:
+            if (
+                set(flash_critic) != {"width", "blocks", "bins"}
+                or any(
+                    type(value) is not int or value < 1
+                    for value in flash_critic.values()
+                )
+                or flash_critic["bins"] < 2
+                or not np.isfinite(self.rl["bellman_target_min"])
+                or not np.isfinite(self.rl["bellman_target_max"])
+                or self.rl["bellman_target_min"] >= self.rl["bellman_target_max"]
+            ):
+                raise ValueError(
+                    "FlashSAC critic requires positive sizes and a finite return range"
+                )
+            self.critic = FlashSACCritic(
+                **flash_critic,
+                minimum=self.rl["bellman_target_min"],
+                maximum=self.rl["bellman_target_max"],
+                discount=self.rl["discount_factor"],
+                polyak=self.rl["polyak"],
+            )
+        else:
+            self.critic = TwinQ(
+                tuple(self.rl["critic_hidden_sizes"]), self.rl["critic_layer_norm"]
+            )
         self.actor_optimizer = optax.adam(self.rl["actor_learning_rate"])
         self.critic_optimizer = optax.adam(self.rl["critic_learning_rate"])
         self.alpha_optimizer = optax.adam(self.rl["entropy_learning_rate"])
         self._step = jax.jit(self.environment_step)
-        self._update = jax.jit(self.gradient_update)
+        self._update = jax.jit(self.gradient_update, static_argnames=("batch_size",))
         self._chunks = {}
+        self._rollouts = {}
 
     def features(self, observation, previous):
         return jp.concatenate(
@@ -242,9 +324,10 @@ class Trainer:
             axis=-1,
         )
 
-    def teacher(self, features, previous_observation, key):
+    def teacher(self, features, previous_observation, key, *, reference=None):
         raw = features[..., : self.o] * self.scale + self.center
-        return self.reference(
+        policy = self.reference if reference is None else reference
+        return policy(
             raw,
             previous_observation,
             features[..., self.o : self.o + self.a],
@@ -272,7 +355,7 @@ class Trainer:
             q,
             q,
             self.actor_optimizer.init(params),
-            self.critic_optimizer.init(q),
+            self.critic_optimizer.init(q["params"] if self.use_flash_critic else q),
             log_alpha,
             self.alpha_optimizer.init(log_alpha),
             env,
@@ -283,6 +366,15 @@ class Trainer:
             key,
             jp.array(0),
             jp.array(0),
+            admission_counts=(
+                dict(
+                    admitted=jp.int32(0),
+                    successful=jp.int32(0),
+                    successful_admitted=jp.int32(0),
+                )
+                if self.replay_admission is not None
+                else None
+            ),
         )
 
     def environment_step(self, state):
@@ -310,11 +402,49 @@ class Trainer:
             discount=1.0 - following.done,
             next_observation=self.features(following.obs, next_previous),
         )
-        indices = (state.replay_position + jp.arange(self.rl["num_envs"])) % self.rl[
-            "memory_size"
-        ]
+        capacity = self.rl["memory_size"]
+        admitted = self.rl["num_envs"]
+        admission_counts = state.admission_counts
+        if self.replay_admission is None:
+            indices = (state.replay_position + jp.arange(admitted)) % capacity
+            scatter_mode = "promise_in_bounds"
+        else:
+            filtering = state.vector_steps >= self.rl["warmup_vector_steps"]
+
+            def select():
+                weights = self.replay_admission(transition)
+                admission_key = jax.random.fold_in(key, 0)
+                if self.replay_admission_count is None:
+                    return jax.random.bernoulli(admission_key, weights)
+                return weighted_admission_mask(
+                    admission_key, weights, self.replay_admission_count
+                )
+
+            keep = jax.lax.cond(
+                filtering,
+                select,
+                lambda: jp.ones((self.rl["num_envs"],), dtype=bool),
+            )
+            offsets = jp.cumsum(keep, dtype=jp.int32)
+            admitted = offsets[-1]
+            indices = jp.where(
+                keep, (state.replay_position + offsets - 1) % capacity, capacity
+            )
+            scatter_mode = "drop"
+            successful = done & (following.reward > 0)
+            admission_counts = jax.tree.map(
+                lambda total, count: total + jp.where(filtering, count, 0),
+                admission_counts,
+                dict(
+                    admitted=admitted,
+                    successful=jp.sum(successful, dtype=jp.int32),
+                    successful_admitted=jp.sum(successful & keep, dtype=jp.int32),
+                ),
+            )
         replay = jax.tree.map(
-            lambda buffer, data: buffer.at[indices].set(data), state.replay, transition
+            lambda buffer, data: buffer.at[indices].set(data, mode=scatter_mode),
+            state.replay,
+            transition,
         )
         fresh = self.task.reset(jax.random.split(reset_key, self.rl["num_envs"]))
 
@@ -362,59 +492,23 @@ class Trainer:
             environment=env,
             previous_action=next_previous,
             replay=replay,
-            replay_position=(state.replay_position + self.rl["num_envs"])
-            % self.rl["memory_size"],
-            replay_size=jp.minimum(
-                state.replay_size + self.rl["num_envs"], self.rl["memory_size"]
-            ),
+            replay_position=(state.replay_position + admitted) % capacity,
+            replay_size=jp.minimum(state.replay_size + admitted, capacity),
+            admission_counts=admission_counts,
             rng=key,
             vector_steps=state.vector_steps + 1,
         ), metrics
 
-    def gradient_update(self, state, reference_replay):
-        key, online_key, reference_key, target_key, teacher_key, actor_key = (
-            jax.random.split(state.rng, 6)
-        )
-        reference_count = round(
-            self.rl["batch_size"] * self.rl["reference_replay_fraction"]
-        )
-        online_count = self.rl["batch_size"] - reference_count
-        online_indices = jax.random.randint(
-            online_key, (online_count,), 0, state.replay_size
-        )
-        reference_indices = jax.random.randint(
-            reference_key, (reference_count,), 0, len(reference_replay["reward"])
-        )
-        batch = jax.tree.map(
-            lambda online, ref: jp.concatenate(
-                (online[online_indices], ref[reference_indices])
-            ),
-            state.replay,
-            reference_replay,
-        )
-        alpha = jp.exp(state.log_alpha)
-        candidate, log_prob = sample_action(
-            self.actor, state.policy_params, batch["next_observation"], target_key
-        )
-        previous_raw = batch["observation"][..., : self.o] * self.scale + self.center
-        teacher = self.teacher(batch["next_observation"], previous_raw, teacher_key)
-        q_rl = self.critic.apply(
-            state.target_q_params, batch["next_observation"], candidate
-        )
-        q_ref = self.critic.apply(
-            state.target_q_params, batch["next_observation"], teacher
-        )
-        use_reference = prefer_reference(q_rl, q_ref) | (
-            state.vector_steps <= self.rl["warmup_vector_steps"]
-        )
-        selected_q = self.critic.apply(
-            state.target_q_params,
-            batch["next_observation"],
-            jp.where(use_reference, teacher, candidate),
-        )
-        value = jp.min(selected_q, axis=-1) - jp.where(
-            use_reference[:, 0], 0.0, alpha * log_prob
-        )
+    def update_critic(self, state, batch, next_action, entropy):
+        if self.use_flash_critic:
+            return self.critic.update(
+                state, batch, next_action, entropy, self.critic_optimizer
+            )
+        with self.optimizer_scope("DRLR_selected_action_rescore"):
+            selected_q = self.critic.apply(
+                state.target_q_params, batch["next_observation"], next_action
+            )
+        value = jp.min(selected_q, axis=-1) - entropy
         target = jp.clip(
             batch["reward"] + self.rl["discount_factor"] * batch["discount"] * value,
             self.rl["bellman_target_min"],
@@ -427,15 +521,90 @@ class Trainer:
                 params, batch["observation"], batch["action"]
             )
             error = prediction - target[:, None]
-            return 0.5 * jp.mean(error**2), (prediction, error)
+            return 0.5 * jp.mean(error**2), prediction
 
-        (critic_loss, (prediction, error)), gradient = jax.value_and_grad(
-            q_loss, has_aux=True
-        )(state.q_params)
+        (critic_loss, prediction), gradient = jax.value_and_grad(q_loss, has_aux=True)(
+            state.q_params
+        )
         changes, q_opt = self.critic_optimizer.update(
             gradient, state.critic_optimizer, state.q_params
         )
         q_params = optax.apply_updates(state.q_params, changes)
+        target_q = optax.incremental_update(
+            q_params, state.target_q_params, self.rl["polyak"]
+        )
+        return q_params, target_q, q_opt, critic_loss, prediction, target
+
+    def sample_update_batch(self, state, reference_replay, batch_size):
+        with self.optimizer_scope("DRLR_replay_sampling"):
+            key, online_key, reference_key, target_key, teacher_key, actor_key = (
+                jax.random.split(state.rng, 6)
+            )
+            reference_count = round(batch_size * self.rl["reference_replay_fraction"])
+            online_count = batch_size - reference_count
+            online_indices = jax.random.randint(
+                online_key, (online_count,), 0, state.replay_size
+            )
+            reference_indices = jax.random.randint(
+                reference_key, (reference_count,), 0, len(reference_replay["reward"])
+            )
+            batch = jax.tree.map(
+                lambda online, ref: jp.concatenate(
+                    (online[online_indices], ref[reference_indices])
+                ),
+                state.replay,
+                reference_replay,
+            )
+        return batch, online_count, (key, target_key, teacher_key, actor_key)
+
+    def target_teacher(self, batch, key, vector_steps):
+        with self.optimizer_scope("DRLR_target_DP_inference"):
+            previous_raw = (
+                batch["observation"][..., : self.o] * self.scale + self.center
+            )
+
+            def sample(reference):
+                return self.teacher(
+                    batch["next_observation"], previous_raw, key, reference=reference
+                )
+
+            if self.target_reference is self.reference:
+                return sample(self.reference)
+            return jax.lax.cond(
+                vector_steps <= self.rl["warmup_vector_steps"],
+                lambda: sample(self.reference),
+                lambda: sample(self.target_reference),
+            )
+
+    def gradient_update(self, state, reference_replay, *, batch_size=None):
+        batch_size = self.rl["batch_size"] if batch_size is None else batch_size
+        batch, online_count, (key, target_key, teacher_key, actor_key) = (
+            self.sample_update_batch(state, reference_replay, batch_size)
+        )
+        reference_count = batch_size - online_count
+        with self.optimizer_scope("DRLR_target_learner_action"):
+            alpha = jp.exp(state.log_alpha)
+            candidate, log_prob = sample_action(
+                self.actor, state.policy_params, batch["next_observation"], target_key
+            )
+        teacher = self.target_teacher(batch, teacher_key, state.vector_steps)
+        with self.optimizer_scope("DRLR_target_critic_scoring"):
+            q_rl = self.critic.apply(
+                state.target_q_params, batch["next_observation"], candidate
+            )
+            q_ref = self.critic.apply(
+                state.target_q_params, batch["next_observation"], teacher
+            )
+            use_reference = prefer_reference(q_rl, q_ref) | (
+                state.vector_steps <= self.rl["warmup_vector_steps"]
+            )
+            next_action = jp.where(use_reference, teacher, candidate)
+            entropy = jp.where(use_reference[:, 0], 0.0, alpha * log_prob)
+        with self.optimizer_scope("DRLR_critic_update"):
+            q_params, target_q, q_opt, critic_loss, prediction, target = (
+                self.update_critic(state, batch, next_action, entropy)
+            )
+        error = prediction - target[:, None]
 
         def actor_loss(params):
             action, probability = sample_action(
@@ -469,12 +638,13 @@ class Trainer:
                 probability,
             )
 
-        params, actor_opt, loss, probability = jax.lax.cond(
-            state.vector_steps <= self.rl["warmup_vector_steps"],
-            frozen_actor,
-            update_actor,
-            None,
-        )
+        with self.optimizer_scope("DRLR_actor_update"):
+            params, actor_opt, loss, probability = jax.lax.cond(
+                state.vector_steps <= self.rl["warmup_vector_steps"],
+                frozen_actor,
+                update_actor,
+                None,
+            )
         log_alpha, alpha_opt = state.log_alpha, state.alpha_optimizer
         if not self.rl["freeze_entropy_temperature"]:
 
@@ -497,9 +667,6 @@ class Trainer:
                 update_temperature,
                 (log_alpha, alpha_opt),
             )
-        target_q = optax.incremental_update(
-            q_params, state.target_q_params, self.rl["polyak"]
-        )
         return state.replace(
             policy_params=params,
             q_params=q_params,
@@ -541,51 +708,95 @@ class Trainer:
                 (reference_count > 0) & ~jp.any(batch["reward"][online_count:] > 0)
             ).astype(jp.float32),
             reference_sample_fraction=jp.asarray(
-                reference_count / self.rl["batch_size"], jp.float32
+                reference_count / batch_size, jp.float32
             ),
             _updates=jp.array(1.0),
         )
+
+    def updates_at_step(self, vector_step):
+        warmup = self.rl["warmup_vector_steps"]
+        after_warmup = vector_step > warmup
+        reference_updates = self.warmup_gradient_steps + after_warmup * (
+            self.rl["gradient_steps"] - self.warmup_gradient_steps
+        )
+        reference_width = self.update_reference_num_envs
+        width = self.rl["num_envs"]
+        if width == reference_width:
+            return reference_updates
+
+        # Count newly due updates within each phase, independent of chunk boundaries.
+        phase_step = vector_step - after_warmup * warmup
+        previous = (phase_step - 1) % reference_width
+        rate = width * reference_updates
+        due = (previous + 1) * rate // reference_width
+        completed = previous * rate // reference_width
+        return due - completed
 
     def train_chunk(self, state, reference, steps):
         if self.rl["training_execution"] == "split":
             metrics = []
             for _ in range(steps):
                 state, metric = self._step(state)
-                count = (
-                    1
-                    if int(state.vector_steps) <= self.rl["warmup_vector_steps"]
-                    else self.rl["gradient_steps"]
+                vector_step = int(state.vector_steps)
+                count = self.updates_at_step(vector_step)
+                batch_size = (
+                    self.warmup_batch_size
+                    if vector_step <= self.rl["warmup_vector_steps"]
+                    else self.rl["batch_size"]
                 )
                 update_metrics = []
                 for _ in range(count):
-                    state, losses = self._update(state, reference)
+                    state, losses = self._update(
+                        state, reference, batch_size=batch_size
+                    )
                     update_metrics.append(losses)
-                losses = jax.tree.map(
-                    lambda *values: jp.sum(jp.stack(values), axis=0), *update_metrics
+                losses = (
+                    jax.tree.map(
+                        lambda *values: jp.sum(jp.stack(values), axis=0),
+                        *update_metrics,
+                    )
+                    if update_metrics
+                    else empty_update_metrics()
                 )
                 metrics.append({**metric, **losses})
             stacked = jax.tree.map(lambda *values: jp.stack(values), *metrics)
             return state, summarize_metrics(stacked)
+        return self.fused_train_chunk(steps)(state, reference)
+
+    def fused_train_chunk(self, steps):
         if steps not in self._chunks:
 
             def chunk(state, reference):
                 def body(state, _):
-                    state, metrics = self.environment_step(state)
+                    with self.optimizer_scope("DRLR_rollout"):
+                        state, metrics = self.environment_step(state)
+                    count = self.updates_at_step(state.vector_steps)
+
+                    def learn(s):
+                        if self.warmup_batch_size == self.rl["batch_size"]:
+                            return self.gradient_update(s, reference)
+                        return jax.lax.cond(
+                            s.vector_steps <= self.rl["warmup_vector_steps"],
+                            lambda x: self.gradient_update(
+                                x, reference, batch_size=self.warmup_batch_size
+                            ),
+                            lambda x: self.gradient_update(x, reference),
+                            s,
+                        )
 
                     def update(carry, i):
                         def skip(s):
                             return s, empty_update_metrics()
 
                         return jax.lax.cond(
-                            (state.vector_steps <= self.rl["warmup_vector_steps"])
-                            & (i > 0),
+                            i >= count,
                             skip,
-                            lambda s: self.gradient_update(s, reference),
+                            learn,
                             carry,
                         )
 
                     state, losses = jax.lax.scan(
-                        update, state, jp.arange(self.rl["gradient_steps"])
+                        update, state, jp.arange(self.max_updates_per_step)
                     )
                     return state, {
                         **metrics,
@@ -596,27 +807,30 @@ class Trainer:
                 return state, summarize_metrics(metrics)
 
             self._chunks[steps] = jax.jit(chunk)
-        return self._chunks[steps](state, reference)
+        return self._chunks[steps]
 
     def rollout(self, params, *, episodes, seed_start, capture=False):
-        def action(norm, params, obs, previous, valid, key):
-            features = self.features(obs, previous)
-            mean, _ = self.actor.apply(params, features)
-            return jp.tanh(mean)
+        settings = (episodes, capture)
+        if settings not in self._rollouts:
 
-        run = make_policy_rollout_runner(
-            self.task,
-            jax.jit(action),
-            self.features,
-            episodes=episodes,
-            batch_size=self.rl["evaluation_gate"]["batch_size"],
-            episode_length=self.config["task"]["env"]["episode_length"],
-            action_size=self.a,
-            capture_successes=capture,
-            execution="compiled",
-            chunk_steps=self.rl["chunk_steps"],
-        )
-        summary, paths = run(
+            def action(norm, params, obs, previous, valid, key):
+                features = self.features(obs, previous)
+                mean, _ = self.actor.apply(params, features)
+                return jp.tanh(mean)
+
+            self._rollouts[settings] = make_policy_rollout_runner(
+                self.task,
+                jax.jit(action),
+                self.features,
+                episodes=episodes,
+                batch_size=self.rl["evaluation_gate"]["batch_size"],
+                episode_length=self.config["task"]["env"]["episode_length"],
+                action_size=self.a,
+                capture_successes=capture,
+                execution="compiled",
+                chunk_steps=self.rl["chunk_steps"],
+            )
+        summary, paths = self._rollouts[settings](
             SimpleNamespace(normalizer_state=(), policy_params=params),
             seed_start=seed_start,
         )

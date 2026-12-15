@@ -1,0 +1,152 @@
+diff --git a/learning/reinforcement/brax_networks.py b/learning/reinforcement/brax_networks.py
+index 202746b..db6d89d 100644
+--- a/learning/reinforcement/brax_networks.py
++++ b/learning/reinforcement/brax_networks.py
+@@ -630,6 +630,7 @@ def make_rma_sac_networks(
+     torque_input_enabled: bool = True,
+     observable_mask=None,
+     rma_spec=RMA_SPEC,
++    research_critic=None,
+ ) -> sac_networks.SACNetworks:
+     """Create an encoded RMA actor and raw-privileged twin Q network."""
+     if isinstance(rma_spec, dict):
+@@ -656,8 +657,12 @@ def make_rma_sac_networks(
+         initial_std=initial_std,
+         bound_latent=bound_privileged_latent,
+     )
+-    critic = _PrivilegedQ(
+-        hidden_sizes=critic_hidden_sizes, layer_norm=q_network_layer_norm
++    critic = (
++        research_critic
++        if research_critic is not None
++        else _PrivilegedQ(
++            hidden_sizes=critic_hidden_sizes, layer_norm=q_network_layer_norm
++        )
+     )
+     dummy_observable = jnp.zeros((1, rma_spec.observation_dim + rma_spec.action_dim))
+     dummy_factors = jnp.zeros((1, rma_spec.factor_dim))
+@@ -684,8 +689,14 @@ def make_rma_sac_networks(
+         observable, factors = split(observations, processor_params)
+         return actor.apply(params, observable, factors)
+ 
+-    def critic_apply(processor_params, params, observations, actions):
++    def critic_apply(
++        processor_params, params, observations, actions, *, return_logits=False
++    ):
+         observable, factors = split(observations, processor_params)
++        if research_critic is not None:
++            return critic.apply(
++                params, observable, factors, actions, return_logits=return_logits
++            )
+         return critic.apply(params, observable, factors, actions)
+ 
+     return sac_networks.SACNetworks(
+diff --git a/learning/reinforcement/compiled_drlr.py b/learning/reinforcement/compiled_drlr.py
+index a9fac84..735da39 100644
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -67,6 +67,7 @@ from learning.reinforcement.crash_recovery import (
+     mark_tensorboard_restart,
+     save_recovery,
+ )
++from learning.reinforcement.dlo_distributional_critic import ResidualTwinQ, critic_loss
+ from learning.reinforcement.episode_outcomes import (
+     FAILURE,
+     TIMEOUT,
+@@ -1661,6 +1662,10 @@ def run_compiled_drlr_stage(config: Mapping, output_dir: Path) -> dict:
+                     state, evaluation_gate, evaluate_actor, evaluate_progress
+                 ),
+             }
++            if rl.get("dlo_research_q_head") is not None:
++                evaluation["elapsed_seconds_from_stage_start"] = (
++                    time.perf_counter() - started
++                )
+             evaluations.append(evaluation)
+             progress_only = evaluation.get("phase") == "progress"
+             logger(
+@@ -2737,6 +2742,18 @@ class _CompiledDrlrTrainer:
+             )
+ 
+     def _make_networks(self):
++        head = self.rl.get("dlo_research_q_head")
++        research_critic = None
++        if head is not None:
++            if not self.privileged or head not in ("scalar", "categorical"):
++                raise ValueError(
++                    "DLO critic research requires privileged RMA and a supported head"
++                )
++            minimum = float(self.rl["bellman_target_min"])
++            maximum = float(self.rl["bellman_target_max"])
++            if not minimum < 0 < maximum:
++                raise ValueError("The matched critic support must bracket zero")
++            research_critic = ResidualTwinQ(head, minimum, maximum)
+         shared = tuple(map(int, self.rl.get("hidden_sizes", (256, 256))))
+         actor_hidden = tuple(map(int, self.rl.get("actor_hidden_sizes") or shared))
+         critic_hidden = tuple(map(int, self.rl.get("critic_hidden_sizes") or shared))
+@@ -2757,6 +2774,7 @@ class _CompiledDrlrTrainer:
+                 **common,
+                 actor_hidden_sizes=actor_hidden,
+                 critic_hidden_sizes=critic_hidden,
++                research_critic=research_critic,
+                 freeze_encoder=bool(
+                     self.config.get(
+                         "freeze_privileged_encoder",
+@@ -4437,6 +4455,32 @@ class _CompiledDrlrTrainer:
+             updates=jnp.asarray(float(self.rl["gradient_steps"])),
+         )
+ 
++    def _research_q_loss(self, state, batch, q_params, next_action, entropy_bonus):
++        logits = self.rl["dlo_research_q_head"] == "categorical"
++        current = self.networks.q_network.apply(
++            state.normalizer_state,
++            q_params,
++            batch.observation,
++            batch.action,
++            return_logits=logits,
++        )
++        following = self.networks.q_network.apply(
++            state.normalizer_state,
++            state.target_q_params,
++            batch.next_observation,
++            next_action,
++            return_logits=logits,
++        )
++        return critic_loss(
++            current,
++            following,
++            batch.reward,
++            float(self.rl["discount_factor"]) * batch.discount,
++            jnp.broadcast_to(entropy_bonus, batch.reward.shape),
++            float(self.rl["bellman_target_min"]),
++            float(self.rl["bellman_target_max"]),
++        )
++
+     def _warmup_critic_update(
+         self,
+         state,
+@@ -4481,6 +4525,10 @@ class _CompiledDrlrTrainer:
+         )
+ 
+         def q_loss(q_params):
++            if self.rl.get("dlo_research_q_head") is not None:
++                return self._research_q_loss(
++                    state, batch, q_params, teacher_action, 0.0
++                )
+             target_q = self.networks.q_network.apply(
+                 state.normalizer_state,
+                 state.target_q_params,
+@@ -4769,6 +4817,14 @@ class _CompiledDrlrTrainer:
+                     expert_action,
+                 )
+             next_action = jnp.where(use_il, teacher_action, next_rl)
++            if self.rl.get("dlo_research_q_head") is not None:
++                entropy = -alpha * next_log_prob
++                if self.selection_conditioned_entropy_backup:
++                    entropy = jnp.where(use_il[:, 0], 0.0, entropy)
++                loss, diagnostics = self._research_q_loss(
++                    state, batch, q_params, next_action, entropy
++                )
++                return loss, (*diagnostics, rl_q_mean, il_q_mean)
+             target_q = self.networks.q_network.apply(
+                 state.normalizer_state,
+                 state.target_q_params,

@@ -1,0 +1,17 @@
+{
+  "task": "pointmass_baseline",
+  "task_label": "PointMass",
+  "raw_dataset": "pointmass_raw_v1",
+  "processed_dataset": "pointmass_processed_v1",
+  "num_envs": [64, 128, 256, 512, 1024],
+  "seeds": [0, 1, 2],
+  "transitions": 8192000,
+  "expert_episodes": 128,
+  "expert_seed_start": 50000,
+  "dp_seed": 0,
+  "bootstrap_batch_size": 128,
+  "evaluation_episodes": 100,
+  "curve_seed_start": 2028090000,
+  "endpoint_seed_start": 2028090900,
+  "curve_checkpoints": 4
+}

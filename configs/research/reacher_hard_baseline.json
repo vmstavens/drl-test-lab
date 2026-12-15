@@ -1,0 +1,34 @@
+{
+  "task": "reacher_hard_baseline",
+  "task_label": "ReacherHard",
+  "raw_dataset": "reacher_hard_raw_v1",
+  "processed_dataset": "reacher_hard_processed_v1",
+  "num_envs": [64, 128, 256, 512, 1024],
+  "seeds": [0, 1, 2],
+  "transitions": 8192000,
+  "expert_episodes": 512,
+  "expert_seed_start": 50000,
+  "dp_seed": 0,
+  "dp": {
+    "pred_horizon": 4,
+    "action_horizon": 1,
+    "num_epochs": 120,
+    "down_dims": [32, 64, 128],
+    "diffusion_step_embed_dim": 64,
+    "batch_size": 512,
+    "learning_rate": 0.0003
+  },
+  "bootstrap_batch_size": 128,
+  "evaluation_episodes": 100,
+  "curve_seed_start": 2028090000,
+  "endpoint_seed_start": 2028090900,
+  "curve_checkpoints": 32,
+  "curve_success_threshold": 0.9,
+  "overnight": {
+    "hours": 10,
+    "start_seed": 1,
+    "max_seeds": 32,
+    "num_envs": [128, 1024],
+    "warmup_transitions": 512000
+  }
+}

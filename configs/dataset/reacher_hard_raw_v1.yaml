@@ -1,0 +1,8 @@
+id: reacher_hard_baseline_raw_v1
+kind: raw
+path: ${runtime.data_root}/reacher_hard_baseline/raw/v1
+manifest: ${dataset.path}/manifest.json
+expected:
+  observation_dim: 7
+  action_dim: 2
+  control_dt: 0.02

@@ -1,0 +1,10 @@
+name: pointmass_baseline
+registration_modules:
+- envs.pointmass_baseline
+env:
+  registry_name: PointMassBaselineV1
+  impl: jax
+  episode_length: 1000
+  ctrl_dt: 0.02
+  sim_dt: 0.02
+  domain_level: 0.0

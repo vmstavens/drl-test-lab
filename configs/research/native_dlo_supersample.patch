@@ -1,0 +1,195 @@
+diff --git a/learning/reinforcement/compiled_drlr.py b/learning/reinforcement/compiled_drlr.py
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -68,6 +68,11 @@
+     save_recovery,
+ )
+ from learning.reinforcement.dlo_distributional_critic import ResidualTwinQ, critic_loss
++from learning.reinforcement.dlo_replay_admission import (
++    PreResetObservation,
++    insert_masked,
++    pre_reset_observation,
++)
+ from learning.reinforcement.episode_outcomes import (
+     FAILURE,
+     TIMEOUT,
+@@ -95,6 +100,8 @@
+     save_phase1_checkpoint,
+ )
+ from learning.reinforcement.policy_rollouts import make_policy_rollout_runner
++from learning.reinforcement.supersample import weighted_admission_mask
++from learning.sweeps.dlo_supersample import OBSERVABLE_DIM, load_expert_similarity
+ from learning.reinforcement.rma import (
+     INSERT_TARGET_ALIGN_RMA_SPEC,
+     NOMINAL_FACTORS,
+@@ -230,6 +237,7 @@
+     selection_diagnostics_count: jax.Array
+     episode_il_fraction_sum: jax.Array
+     updates: jax.Array
++    admission_counts: jax.Array
+ 
+     @classmethod
+     def empty(cls):
+@@ -301,6 +309,7 @@
+             selection_diagnostics_count=zero,
+             episode_il_fraction_sum=zero,
+             updates=zero,
++            admission_counts=jnp.zeros(4, dtype=jnp.int32),
+         )
+ 
+ 
+@@ -1321,6 +1330,8 @@
+     environment = NormalizedActionEnvironment(
+         source, config["action"]["low"], config["action"]["high"]
+     )
++    if rl.get("dlo_flow") is not None:
++        environment = PreResetObservation(environment, OBSERVABLE_DIM)
+     if continuous:
+         environment = CurriculumVmapWrapper(environment)
+         environment = CurriculumEpisodeWrapper(
+@@ -1351,6 +1362,7 @@
+     started = time.perf_counter()
+     chunk_times: list[float] = []
+     chunk_transitions: list[int] = []
++    admission_counts = np.zeros(4, dtype=np.int64)
+     handoff_reference = None
+     try:
+         trainer = _CompiledDrlrTrainer(config, environment)
+@@ -1516,6 +1528,8 @@
+         if recovery is not None:
+             pending_evaluation = recovery.get("pending_evaluation")
+             evaluations = recovery["evaluations"]
++            if rl.get("dlo_measure_replay_admission"):
++                admission_counts[:] = recovery["replay_admission_counts"]
+             best_evaluation = recovery["best_evaluation"]
+             consecutive_passes = recovery["consecutive_passes"]
+             maximum_consecutive_passes = recovery["maximum_consecutive_passes"]
+@@ -1542,6 +1556,7 @@
+                             "training_execution", "configured"
+                         ),
+                         "evaluations": evaluations,
++                        "replay_admission_counts": admission_counts.tolist(),
+                         "best_evaluation": best_evaluation,
+                         "consecutive_passes": consecutive_passes,
+                         "maximum_consecutive_passes": maximum_consecutive_passes,
+@@ -1759,6 +1774,22 @@
+             if trainer.hil_serl.enabled:
+                 logged_metrics.update(trainer.hil_serl.metrics())
+             logger(transition_step, logged_metrics)
++            if rl.get("dlo_measure_replay_admission"):
++                considered, admitted, successes, admitted_successes = counts = np.asarray(
++                    metrics.admission_counts
++                )
++                admission_counts += counts
++                logger.writer.add_scalar(
++                    tag="SuperSample / Online admission fraction",
++                    value=float(admitted) / int(considered),
++                    timestep=transition_step,
++                )
++                if successes:
++                    logger.writer.add_scalar(
++                        tag="SuperSample / Successful terminal admission fraction",
++                        value=float(admitted_successes) / int(successes),
++                        timestep=transition_step,
++                    )
+             if continuous:
+                 progress = _continuous_progress(
+                     int(state.vector_step),
+@@ -2004,6 +2035,14 @@
+             steady_transitions / steady_seconds if steady_seconds else None
+         ),
+     }
++    if rl.get("dlo_measure_replay_admission"):
++        considered, admitted, successes, admitted_successes = admission_counts.tolist()
++        summary["replay_admission"] = {
++            "considered": considered,
++            "admitted": admitted,
++            "successful_considered": successes,
++            "successful_admitted": admitted_successes,
++        }
+     (output_dir / "summary.json").write_text(
+         json.dumps(summary, indent=2), encoding="utf-8"
+     )
+@@ -2632,6 +2671,21 @@
+         self.q_optimizer = optax.adam(float(self.rl["critic_learning_rate"]))
+         self.alpha_optimizer = optax.adam(float(self.rl["entropy_learning_rate"]))
+         self.replay = self._make_replay()
++        self.dlo_flow = None
++        flow = self.rl.get("dlo_flow")
++        if flow is not None:
++            if (
++                not self.rl.get("dlo_measure_replay_admission")
++                or config.get("dr_level") != 0
++                or config.get("continuous_curriculum")
++                or self.n_step_return != 1
++                or self.rma_spec.observation_dim != OBSERVABLE_DIM
++                or not self.privileged
++                or not 1 <= int(flow["count"]) <= self.num_envs
++            ):
++                raise ValueError("DLO flow admission requires nominal one-step DRLR")
++            self.dlo_flow = load_expert_similarity(flow, config["reference_replay_path"])
++            self.dlo_flow_count = int(flow["count"])
+         load_expert_dataset = bool(self.rl.get("load_expert_dataset", True))
+         if not load_expert_dataset and not self.exact_candidate_selection:
+             raise ValueError(
+@@ -4277,7 +4331,43 @@
+                 ),
+             },
+         )
+-        replay_state = self.replay.insert_internal(state.replay_state, transition)
++        admission_counts = jnp.zeros(4, dtype=jnp.int32)
++        admitted = jnp.ones_like(done)
++        if self.dlo_flow is None:
++            replay_state = self.replay.insert_internal(state.replay_state, transition)
++        else:
++            def filter_and_insert(_):
++                scores = self.dlo_flow(
++                    {
++                        "observation": transition.observation,
++                        "action": transition.action,
++                        "next_observation": pre_reset_observation(next_env_state),
++                    }
++                )
++                mask = weighted_admission_mask(
++                    jax.random.fold_in(key, 6417), scores, self.dlo_flow_count
++                )
++                return insert_masked(self.replay, state.replay_state, transition, mask), mask
++
++            replay_state, admitted = jax.lax.cond(
++                warmup,
++                lambda _: (
++                    self.replay.insert_internal(state.replay_state, transition),
++                    admitted,
++                ),
++                filter_and_insert,
++                operand=None,
++            )
++        if self.rl.get("dlo_measure_replay_admission"):
++            successful = done & (transition.reward > 0)
++            admission_counts = jnp.stack(
++                (
++                    jnp.asarray(self.num_envs, dtype=jnp.int32),
++                    admitted.sum(dtype=jnp.int32),
++                    successful.sum(dtype=jnp.int32),
++                    (successful & admitted).sum(dtype=jnp.int32),
++                )
++            )
+         if self.freeze_observation_normalizer:
+             normalizer_state = state.normalizer_state
+         else:
+@@ -4318,6 +4408,7 @@
+             physical_failure,
+         )
+         step_metrics = MetricAccumulator.empty().replace(
++            admission_counts=admission_counts,
+             episode_successes=jnp.sum(done & (next_env_state.reward > 0.0)),
+             episode_timeouts=jnp.sum(outcomes == TIMEOUT),
+             episode_failures=jnp.sum(outcomes == FAILURE),
+@@ -5916,6 +6007,7 @@
+ 
+ def _merge_metrics(a: MetricAccumulator, b: MetricAccumulator):
+     return MetricAccumulator(
++        admission_counts=a.admission_counts + b.admission_counts,
+         force_peak=jnp.maximum(a.force_peak, b.force_peak),
+         minimum_clearance=jnp.minimum(a.minimum_clearance, b.minimum_clearance),
+         safety_failures=a.safety_failures + b.safety_failures,

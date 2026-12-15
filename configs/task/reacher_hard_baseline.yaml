@@ -1,0 +1,10 @@
+name: reacher_hard_baseline
+registration_modules:
+- envs.reacher_hard_baseline
+env:
+  registry_name: ReacherHardBaselineV1
+  impl: jax
+  episode_length: 1000
+  ctrl_dt: 0.02
+  sim_dt: 0.005
+  domain_level: 0.0

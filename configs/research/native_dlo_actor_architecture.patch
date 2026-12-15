@@ -1,0 +1,209 @@
+diff --git a/learning/reinforcement/brax_networks.py b/learning/reinforcement/brax_networks.py
+--- a/learning/reinforcement/brax_networks.py
++++ b/learning/reinforcement/brax_networks.py
+@@ -13,6 +13,7 @@
+ from brax.training.agents.sac import networks as sac_networks
+ from mjxsim.rma.jax import PrivilegedEncoder
+ 
++from learning.reinforcement.dlo_actor_architecture import FlashSACMean
+ from learning.reinforcement.rma import RMA_DYNAMIC_SPEC, RMA_SPEC
+ 
+ _MIN_STD = 1e-3
+@@ -101,9 +102,12 @@
+     max_std: float | None = None
+     initial_std: float = float(jnp.exp(-1.0))
+     bound_latent: bool = False
+-
+-    @nn.compact
+-    def __call__(self, observable: jax.Array, factors: jax.Array) -> jax.Array:
++    research_actor_width: int | None = None
++
++    @nn.compact
++    def __call__(
++        self, observable: jax.Array, factors: jax.Array, *, training=False
++    ) -> jax.Array:
+         observation = observable[..., : self.rma_spec.observation_dim]
+         previous_action = observable[..., self.rma_spec.observation_dim :]
+         latent = PrivilegedEncoder(self.rma_spec, self.encoder_hidden_sizes)(factors)
+@@ -112,10 +116,15 @@
+         if self.freeze_encoder:
+             latent = jax.lax.stop_gradient(latent)
+         inputs = jnp.concatenate((observation, previous_action, latent), axis=-1)
+-        mean = networks.MLP(
+-            layer_sizes=tuple(self.hidden_sizes) + (self.rma_spec.action_dim,),
+-            activation=nn.elu,
+-        )(inputs)
++        if self.research_actor_width is None:
++            mean = networks.MLP(
++                layer_sizes=tuple(self.hidden_sizes) + (self.rma_spec.action_dim,),
++                activation=nn.elu,
++            )(inputs)
++        else:
++            mean = FlashSACMean(self.research_actor_width, self.rma_spec.action_dim)(
++                inputs, training=training
++            )
+         if self.max_std is None:
+             log_std = self.param(
+                 "log_std",
+@@ -631,6 +640,7 @@
+     observable_mask=None,
+     rma_spec=RMA_SPEC,
+     research_critic=None,
++    research_actor_width: int | None = None,
+ ) -> sac_networks.SACNetworks:
+     """Create an encoded RMA actor and raw-privileged twin Q network."""
+     if isinstance(rma_spec, dict):
+@@ -656,6 +666,7 @@
+         max_std=maximum_std,
+         initial_std=initial_std,
+         bound_latent=bound_privileged_latent,
++        research_actor_width=research_actor_width,
+     )
+     critic = (
+         research_critic
+@@ -685,8 +696,12 @@
+             observable = observable * jnp.asarray(observable_mask)
+         return observable, factors
+ 
+-    def actor_apply(processor_params, params, observations):
++    def actor_apply(processor_params, params, observations, *, training=False):
+         observable, factors = split(observations, processor_params)
++        if training:
++            return actor.apply(
++                params, observable, factors, training=True, mutable=["batch_stats"]
++            )
+         return actor.apply(params, observable, factors)
+ 
+     def critic_apply(
+diff --git a/learning/reinforcement/compiled_drlr.py b/learning/reinforcement/compiled_drlr.py
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -2742,6 +2742,17 @@
+             )
+ 
+     def _make_networks(self):
++        research_actor_width = self.rl.get("dlo_research_actor_width")
++        if research_actor_width is not None and (
++            not self.privileged
++            or int(self.config["dr_level"]) != 0
++            or int(research_actor_width) <= 0
++            or self.train_actor_during_warmup
++        ):
++            raise ValueError(
++                "The DLO research actor requires nominal privileged RMA and "
++                "critic-only warmup"
++            )
+         head = self.rl.get("dlo_research_q_head")
+         research_critic = None
+         if head is not None:
+@@ -2775,6 +2786,7 @@
+                 actor_hidden_sizes=actor_hidden,
+                 critic_hidden_sizes=critic_hidden,
+                 research_critic=research_critic,
++                research_actor_width=research_actor_width,
+                 freeze_encoder=bool(
+                     self.config.get(
+                         "freeze_privileged_encoder",
+@@ -3510,7 +3522,11 @@
+             policy_params=policy_params,
+             q_params=q_params,
+             target_q_params=q_params,
+-            policy_opt_state=self.policy_optimizer.init(policy_params),
++            policy_opt_state=self.policy_optimizer.init(
++                policy_params["params"]
++                if "batch_stats" in policy_params
++                else policy_params
++            ),
+             q_opt_state=self.q_optimizer.init(q_params),
+             log_alpha=initial_log_alpha,
+             alpha_opt_state=self.alpha_optimizer.init(initial_log_alpha),
+@@ -4916,10 +4932,31 @@
+                 ),
+             )
+ 
++        uses_batch_stats = "batch_stats" in state.policy_params
++        trainable_policy = (
++            state.policy_params["params"] if uses_batch_stats else state.policy_params
++        )
++
+         def policy_loss(policy_params):
+-            action, log_prob, _ = self._sample_policy(
+-                state.normalizer_state, policy_params, batch.observation, actor_key
+-            )
++            batch_stats = None
++            if uses_batch_stats:
++                variables = flax.core.copy(
++                    state.policy_params, {"params": policy_params}
++                )
++                policy_logits, updated = self.networks.policy_network.apply(
++                    state.normalizer_state, variables, batch.observation, training=True
++                )
++                batch_stats = updated["batch_stats"]
++                action, log_prob, _ = self._sample_policy_logits(
++                    policy_logits, actor_key
++                )
++            else:
++                action, log_prob, _ = self._sample_policy(
++                    state.normalizer_state, policy_params, batch.observation, actor_key
++                )
++                policy_logits = self.networks.policy_network.apply(
++                    state.normalizer_state, policy_params, batch.observation
++                )
+             if _uses_action_transform(self):
+                 action = self._motion_action(
+                     action, batch.observation, batch.extras["action_history_valid"] > 0
+@@ -4931,9 +4968,6 @@
+                     batch.extras["teacher_action"],
+                     self.teacher_centered_trust_region_max_delta,
+                 )
+-            policy_logits = self.networks.policy_network.apply(
+-                state.normalizer_state, policy_params, batch.observation
+-            )
+             policy_mode = self.distribution.mode(policy_logits)
+             teacher_target = batch.extras["teacher_action"]
+             if self.advantage_weighted_actor:
+@@ -5009,6 +5043,7 @@
+                 behavior_bc_loss,
+                 scheduled_bc_loss,
+                 advantage_diagnostics,
++                batch_stats,
+             )
+ 
+         marker("actor_grad:start")
+@@ -5020,16 +5055,22 @@
+                     bc_loss,
+                     scheduled_bc_loss,
+                     advantage_diagnostics,
++                    batch_stats,
+                 ),
+             ),
+             actor_grad,
+-        ) = jax.value_and_grad(policy_loss, has_aux=True)(state.policy_params)
++        ) = jax.value_and_grad(policy_loss, has_aux=True)(trainable_policy)
+         marker("actor_grad:done")
+         actor_grad = self._maybe_freeze_policy_scale_gradients(actor_grad)
+         policy_updates, policy_opt_state = self.policy_optimizer.update(
+-            actor_grad, state.policy_opt_state, state.policy_params
+-        )
+-        policy_params = optax.apply_updates(state.policy_params, policy_updates)
++            actor_grad, state.policy_opt_state, trainable_policy
++        )
++        policy_params = optax.apply_updates(trainable_policy, policy_updates)
++        if uses_batch_stats:
++            policy_params = flax.core.copy(
++                state.policy_params,
++                {"params": policy_params, "batch_stats": batch_stats},
++            )
+ 
+         _, log_prob, policy_logits = self._sample_policy(
+             state.normalizer_state, policy_params, batch.observation, actor_key
+@@ -5132,6 +5173,9 @@
+         logits = self.networks.policy_network.apply(
+             normalizer_state, params, observation
+         )
++        return self._sample_policy_logits(logits, key)
++
++    def _sample_policy_logits(self, logits, key):
+         if self.teacher_centered_local_sac:
+             logits = _fixed_std_policy_logits(
+                 logits,

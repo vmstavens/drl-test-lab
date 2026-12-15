@@ -1,0 +1,20 @@
+{
+  "native_commit": "2a2ec02424dfc9d639fe3f122a6f10447c04c609",
+  "seeds": [6, 7],
+  "critic_head": "categorical",
+  "num_envs": 256,
+  "batch_size": 512,
+  "admitted_per_vector_step": 128,
+  "transition_cap": 100000000,
+  "evaluation_interval_transitions": 5000000,
+  "smoke_transition_cap": 1012480,
+  "promotion_threshold": 0.95,
+  "flow": {
+    "seed": 20261214,
+    "layers": 4,
+    "hidden_width": 64,
+    "epochs": 40,
+    "batch_size": 512,
+    "learning_rate": 0.0003
+  }
+}

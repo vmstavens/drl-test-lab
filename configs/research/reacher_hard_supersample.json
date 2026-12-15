@@ -1,0 +1,37 @@
+{
+  "pilot": {"start_seed": 4, "max_seeds": 3},
+  "stress": {"memory_size": 250000},
+  "half_flow": {"schedule": "u16-b512-low-utd", "admitted_per_step": 1024},
+  "fifo_profile": {
+    "measurement_start": 1048576,
+    "measurement_transitions": 1048576,
+    "probe_transitions": 131072
+  },
+  "optimizer_profile": {"measurement_transitions": 65536},
+  "target_precision_profile": {
+    "measurement_transitions": 65536,
+    "repeats": 4,
+    "diagnostic_batches": 8
+  },
+  "target_precision_campaign": {
+    "qualification_seeds": [4, 5, 6],
+    "confirmation_seeds": [7, 8, 9, 10, 11, 12, 13]
+  },
+  "wall_time": {
+    "memory_size": 250000,
+    "curve_checkpoint_alignment": 131072,
+    "schedules": {
+      "u16-b512": {"num_envs": 1024, "gradient_steps": 16},
+      "u32-b512": {"num_envs": 2048, "gradient_steps": 16, "compare_flow": true},
+      "u16-b512-low-utd": {"num_envs": 2048, "gradient_steps": 8, "compare_flow": true}
+    }
+  },
+  "flow": {
+    "seed": 20261213,
+    "layers": 4,
+    "hidden_width": 64,
+    "epochs": 40,
+    "batch_size": 512,
+    "learning_rate": 0.0003
+  }
+}

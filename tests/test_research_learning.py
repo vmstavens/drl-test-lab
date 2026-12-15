@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from learning.reinforcement.drlr2 import Trainer, prefer_reference
+from learning.reinforcement.flashsac_critic import categorical_target
 from learning.reinforcement.recursive import evaluate_gate, require_success
 from learning.reinforcement.rma import adaptation_module, student_action
 from learning.reinforcement.task import Task
@@ -35,8 +36,9 @@ def small_config():
 
 
 @pytest.fixture
-def learner():
+def learner(request):
     config = small_config()
+    config["rl"].update(getattr(request, "param", {}))
     task = Task(config, domain_level=0.5)
 
     def reference(raw, past, previous, factors, key):
@@ -54,6 +56,72 @@ def test_twin_critic_selection_requires_both_critics_and_prefers_teacher_on_ties
         ),
         [[False], [True], [True]],
     )
+
+
+def test_categorical_backup_preserves_terminal_reward_mass_and_uses_lower_critic():
+    support = jp.linspace(-15, 100, 101)
+    logits = jp.full((3, 2, 101), -jp.inf).at[:, 0, 100].set(0).at[:, 1, 0].set(0)
+    projected = categorical_target(
+        logits,
+        jp.array([100.0, -0.01, 42.0]),
+        jp.array([0.0, 1.0, 0.0]),
+        jp.array([5.0, 0.0, 5.0]),
+        support,
+    )
+    np.testing.assert_allclose(projected.sum(axis=-1), 1.0)
+    np.testing.assert_allclose(projected @ support, [100, -15, 42], atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "learner", [{"flash_critic": {"width": 8, "blocks": 2, "bins": 21}}], indirect=True
+)
+def test_flash_critic_updates_normalization_and_preserves_warmup_and_recovery(
+    learner, tmp_path
+):
+    from learning.reinforcement.crash_recovery import load_recovery, save_recovery
+
+    initial = learner.initialize()
+    stepped, _ = learner._step(initial)
+    reference = jax.tree.map(lambda array: array[:2], stepped.replay)
+    warm, metrics = learner.train_chunk(initial, reference, 2)
+    assert int(warm.updates) == 2
+    assert np.isfinite(metrics["critic_loss"])
+    for before, after in zip(
+        jax.tree.leaves(initial.policy_params),
+        jax.tree.leaves(warm.policy_params),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(before, after)
+    for before, after in (
+        (initial.q_params, warm.q_params),
+        (initial.target_q_params, warm.target_q_params),
+    ):
+        assert any(
+            not np.array_equal(old, new)
+            for old, new in zip(
+                jax.tree.leaves(before["batch_stats"]),
+                jax.tree.leaves(after["batch_stats"]),
+                strict=True,
+            )
+        )
+    path = tmp_path / "flash-recovery.zip"
+    save_recovery(path, warm, {}, learner.config)
+    restored, _ = load_recovery(path, initial, learner.config)
+    expected, _ = learner.train_chunk(warm, reference, 2)
+    actual, _ = learner.train_chunk(restored, reference, 2)
+    assert int(actual.updates) == 6
+    assert any(
+        not np.array_equal(old, new)
+        for old, new in zip(
+            jax.tree.leaves(warm.policy_params),
+            jax.tree.leaves(actual.policy_params),
+            strict=True,
+        )
+    )
+    for old, new in zip(
+        jax.tree.leaves(expected), jax.tree.leaves(actual), strict=True
+    ):
+        np.testing.assert_array_equal(old, new)
 
 
 def test_warmup_history_replay_terminal_reset_and_frozen_actor(learner):
@@ -79,6 +147,131 @@ def test_warmup_history_replay_terminal_reset_and_frozen_actor(learner):
     np.testing.assert_array_equal(terminal.replay["discount"][4:6], 0)
 
 
+@pytest.mark.parametrize("admission_count", [None, 1])
+def test_selective_replay_keeps_warmup_and_compacts_admitted_transitions(
+    learner, admission_count
+):
+    filtering = Trainer(
+        learner.config,
+        learner.task,
+        learner.reference,
+        center=learner.center,
+        scale=learner.scale,
+        replay_admission=lambda transition: jp.tile(
+            jp.array([0.0, 1.0]), (len(transition["reward"]) // 2,)
+        ),
+        replay_admission_count=admission_count,
+    )
+    state = learner.initialize()
+    admitted = filtering.initialize()
+    for _ in range(learner.rl["warmup_vector_steps"]):
+        state, _ = learner._step(state)
+        admitted, _ = filtering._step(admitted)
+    assert int(admitted.admission_counts["admitted"]) == 0
+    for name in state.replay:
+        np.testing.assert_array_equal(state.replay[name], admitted.replay[name])
+
+    last_slot = learner.rl["memory_size"] - 1
+    state, _ = learner._step(state.replace(replay_position=jp.array(last_slot)))
+    next_state, _ = filtering._step(
+        admitted.replace(replay_position=jp.array(last_slot))
+    )
+    assert int(next_state.replay_position) == 0
+    assert int(next_state.replay_size) == int(admitted.replay_size) + 1
+    assert int(next_state.admission_counts["admitted"]) == 1
+    np.testing.assert_array_equal(next_state.rng, state.rng)
+    for name, old in admitted.replay.items():
+        np.testing.assert_array_equal(next_state.replay[name][:-1], old[:-1])
+        np.testing.assert_array_equal(
+            next_state.replay[name][-1], state.replay[name][0]
+        )
+    reference = jax.tree.map(lambda value: value[:2], admitted.replay)
+    trained, _ = filtering.train_chunk(admitted, reference, 1)
+    assert int(trained.updates) == learner.rl["gradient_steps"]
+    assert int(trained.admission_counts["admitted"]) == 1
+
+
+def test_optimizer_profile_labels_preserve_updates(learner):
+    profiled = Trainer(
+        learner.config,
+        learner.task,
+        learner.reference,
+        center=learner.center,
+        scale=learner.scale,
+        profile_optimizer=True,
+    )
+    state, _ = learner._step(learner.initialize())
+    state = state.replace(vector_steps=jp.asarray(learner.rl["warmup_vector_steps"]))
+    replay = jax.tree.map(lambda array: array[:2], state.replay)
+    lowered = profiled.fused_train_chunk(1).lower(state, replay)
+    hlo = lowered.as_text(debug_info=True)
+    for label in (
+        "DRLR_rollout",
+        "DRLR_replay_sampling",
+        "DRLR_target_critic_scoring",
+        "DRLR_selected_action_rescore",
+        "DRLR_critic_update",
+        "DRLR_actor_update",
+    ):
+        assert label in hlo
+    expected = learner.train_chunk(state, replay, 1)
+    actual = lowered.compile()(state, replay)
+    for before, after in zip(
+        jax.tree.leaves(expected), jax.tree.leaves(actual), strict=True
+    ):
+        np.testing.assert_allclose(before, after, rtol=1e-6, atol=1e-7)
+
+
+def test_target_precision_profile_compares_matched_chunks_and_actions(learner):
+    from learning.sweeps.drlr_precision import benchmark_target_precision
+
+    def reduced_reference(*args):
+        return learner.reference(*args) - 0.125
+
+    reduced = Trainer(
+        learner.config,
+        learner.task,
+        learner.reference,
+        center=learner.center,
+        scale=learner.scale,
+        target_reference=reduced_reference,
+    )
+    initial, _ = learner._step(learner.initialize())
+    state = initial.replace(
+        vector_steps=jp.asarray(learner.rl["warmup_vector_steps"] + 1)
+    )
+    replay = jax.tree.map(lambda array: array[:2], state.replay)
+    batch, _, (_, _, key, _) = learner.sample_update_batch(
+        state, replay, learner.rl["batch_size"]
+    )
+    warmup_step = jp.asarray(learner.rl["warmup_vector_steps"])
+    np.testing.assert_array_equal(
+        reduced.target_teacher(batch, key, warmup_step),
+        learner.target_teacher(batch, key, warmup_step),
+    )
+    steps = learner.rl["chunk_steps"]
+    chunk = learner.fused_train_chunk(steps).lower(state, replay).compile()
+    following, report = benchmark_target_precision(
+        learner,
+        reduced,
+        chunk,
+        state,
+        replay,
+        {"profile_precision_repeats": 2, "profile_precision_batches": 2},
+    )
+    expected, _ = chunk(state, replay)
+    for before, after in zip(
+        jax.tree.leaves(expected), jax.tree.leaves(following), strict=True
+    ):
+        np.testing.assert_array_equal(before, after)
+    np.testing.assert_allclose(report["action_rmse"], 0.125)
+    assert report["compared_transitions"] == 2 * learner.rl["batch_size"]
+    assert report["nonfinite_action_values"] == 0
+    assert 0.0 <= report["critic_choice_flip_fraction"] <= 1.0
+    assert report["trial_order"] == [("fp32", "bf16"), ("bf16", "fp32")]
+    assert all(seconds > 0 for seconds in report["median_chunk_seconds"].values())
+
+
 @pytest.mark.parametrize("start_step,updates", [(1, 3), (3, 4)])
 def test_fused_and_split_do_same_updates_from_same_state(learner, start_step, updates):
     state, _ = learner._step(learner.initialize())
@@ -102,6 +295,73 @@ def test_fused_and_split_do_same_updates_from_same_state(learner, start_step, up
         np.isfinite(np.asarray(leaf)).all()
         for leaf in jax.tree.leaves(fused.policy_params)
     )
+
+
+@pytest.mark.parametrize(
+    "learner, counts",
+    [
+        ({"update_reference_num_envs": 4}, (0, 1, 1)),
+        ({"update_reference_num_envs": 1}, (2, 2, 4)),
+    ],
+    indirect=["learner"],
+)
+def test_matched_updates_apply_in_both_training_phases(learner, counts):
+    initial = learner.initialize()
+    sample, _ = learner._step(initial)
+    reference = jax.tree.map(lambda array: array[:2], sample.replay)
+    fused = split = initial
+    completed = 0
+    for step, count in enumerate(counts, start=1):
+        learner.rl["training_execution"] = "fused"
+        fused, fused_metrics = learner.train_chunk(fused, reference, 1)
+        learner.rl["training_execution"] = "split"
+        split, split_metrics = learner.train_chunk(split, reference, 1)
+        completed += count
+        assert int(fused.updates) == int(split.updates) == completed
+        assert int(fused_metrics["_updates"]) == int(split_metrics["_updates"]) == count
+        np.testing.assert_array_equal(fused.rng, split.rng)
+        for actual, expected, original in zip(
+            jax.tree.leaves(fused.policy_params),
+            jax.tree.leaves(split.policy_params),
+            jax.tree.leaves(initial.policy_params),
+            strict=True,
+        ):
+            np.testing.assert_allclose(actual, expected, atol=2e-6)
+            if step <= learner.rl["warmup_vector_steps"]:
+                np.testing.assert_array_equal(actual, original)
+
+
+@pytest.mark.parametrize(
+    "learner",
+    [{"warmup_gradient_steps": 3, "warmup_batch_size": 8, "batch_size": 16}],
+    indirect=True,
+)
+def test_optimizer_switches_minibatch_and_update_count_after_warmup(learner):
+    initial = learner.initialize()
+    sample, _ = learner._step(initial)
+    reference = jax.tree.map(lambda array: array[:2], sample.replay)
+    fused, fused_metrics = learner.train_chunk(initial, reference, 3)
+    learner.rl["training_execution"] = "split"
+    warm, warm_metrics = learner.train_chunk(initial, reference, 2)
+    split, split_metrics = learner.train_chunk(warm, reference, 1)
+
+    assert int(warm.updates) == 6
+    assert int(fused.updates) == int(split.updates) == 8
+    np.testing.assert_allclose(warm_metrics["reference_sample_fraction"], 2 / 8)
+    np.testing.assert_allclose(split_metrics["reference_sample_fraction"], 5 / 16)
+    np.testing.assert_allclose(
+        fused_metrics["reference_sample_fraction"], (6 * 2 / 8 + 2 * 5 / 16) / 8
+    )
+    np.testing.assert_array_equal(fused.rng, split.rng)
+    for fused_param, split_param, warm_param, original in zip(
+        jax.tree.leaves(fused.policy_params),
+        jax.tree.leaves(split.policy_params),
+        jax.tree.leaves(warm.policy_params),
+        jax.tree.leaves(initial.policy_params),
+        strict=True,
+    ):
+        np.testing.assert_allclose(fused_param, split_param, atol=2e-6)
+        np.testing.assert_array_equal(warm_param, original)
 
 
 def test_evaluation_never_calls_reference(learner):

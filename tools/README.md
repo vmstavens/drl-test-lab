@@ -3,6 +3,9 @@
 For experiment matrices, statistical comparisons, publication plots and
 reproduction bundles, see [the publication guide](../docs/publication.md).
 
+The [nominal DLO environment-count sweep](../docs/dlo-env-sweep.md) can be
+previewed here and launched manually with the native insertion trainer.
+
 Run commands from the repository root. The Hydra workflows default to dry-run;
 set `runtime.dry_run=false` to execute. Every workflow saves its resolved
 configuration in the run directory. Optional rendering uses MuJoCo and requires

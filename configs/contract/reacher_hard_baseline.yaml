@@ -1,0 +1,15 @@
+observation_layout:
+- shoulder_cos
+- shoulder_sin
+- wrist_rad
+- tip_to_target_x_m
+- tip_to_target_y_m
+- shoulder_velocity_rad_s
+- wrist_velocity_rad_s
+action_id: reacher_hard_motor_shoulder_wrist_v1
+action_low: [-1.0, -1.0]
+action_high: [1.0, 1.0]
+action_units: [dimensionless, dimensionless]
+coordinate_frame: world_xy
+preprocessing: reacher_shoulder_sincos_v1
+privileged_layout: [actuator_gain_normalized, viscous_load_normalized]

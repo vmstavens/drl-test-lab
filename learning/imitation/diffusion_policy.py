@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import flax.linen as nn
 import jax
 import jax.numpy as jp
 import numpy as np
@@ -172,16 +173,40 @@ def train_diffusion_policy(config, output_dir):
     (output_dir / "training_metrics.json").write_text(json.dumps(records, indent=2))
 
 
+def _bfloat16_network_layers(next_method, args, kwargs, context):
+    module = context.module
+    if (
+        context.method_name == "__call__"
+        and isinstance(module, (nn.Dense, nn.Conv, nn.ConvTranspose))
+        and module.dtype is not jp.bfloat16
+    ):
+        reduced = module.clone(parent=module.scope, dtype=jp.bfloat16)
+        return reduced(*args, **kwargs).astype(jp.float32)
+    return next_method(*args, **kwargs)
+
+
+class _MixedPrecisionDiffusionPolicy(DiffusionPolicy):
+    def _sample_actions(self, params, obs, rng, *, num_steps):
+        # A separate sampler trace keeps these interceptors out of FP32 inference.
+        with nn.intercept_methods(_bfloat16_network_layers):
+            return super()._sample_actions(params, obs, rng, num_steps=num_steps)
+
+
 class DPReference:
     """Frozen DP candidate, sampled once per control step with explicit history."""
 
-    def __init__(self, checkpoint, contract, *, inference_steps=4):
+    def __init__(
+        self, checkpoint, contract, *, inference_steps=4, mixed_precision=False
+    ):
         path = Path(checkpoint)
         contract.require(json.loads(path.with_suffix(".json").read_text())["contract"])
         self.fingerprint = hashlib.sha256(
             path.read_bytes() + path.with_suffix(".json").read_bytes()
         ).hexdigest()
-        self.policy = DiffusionPolicy.from_checkpoint(path)
+        policy_type = (
+            _MixedPrecisionDiffusionPolicy if mixed_precision else DiffusionPolicy
+        )
+        self.policy = policy_type.from_checkpoint(path)
         normalization = self.policy.action_normalization
         if (
             normalization is None

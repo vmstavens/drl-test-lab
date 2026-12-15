@@ -1,0 +1,8 @@
+{
+  "num_envs": [1024],
+  "start_seed": 1,
+  "max_seeds": 10,
+  "hours": 24,
+  "update_reference_num_envs": 128,
+  "gradient_steps": 2
+}
