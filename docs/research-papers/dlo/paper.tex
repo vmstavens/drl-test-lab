@@ -1,0 +1,93 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{cite}
+\usepackage{flushend}
+\title{Value Representation, Policy Architecture, and Replay in Diffusion-Policy-Assisted DLO Insertion: An Exploratory Study}
+\author{\IEEEauthorblockN{DRL Test Lab}\\
+\IEEEauthorblockA{Research draft; authorship and affiliation to be confirmed}}
+\begin{document}
+\maketitle
+\begin{abstract}
+We report exploratory experiments on diffusion-policy-assisted deep reinforcement learning for nominal deformable linear object (DLO) insertion. A matched two-seed comparison changes a scalar twin critic to a 101-bin categorical critic while keeping the residual backbone, layer normalization, actor, and training schedule fixed. All four learners pass an independent 95\% learner-only gate on 512 episodes; the categorical learners reach it after 62.5--66.6\% fewer transitions and 48.9--56.9\% less wall time. In a separate two-seed comparison using a recovered reference, a 256-by-256 multilayer-perceptron (MLP) actor passes on both seeds; a FlashSAC-style residual actor records no success on progress screens and reaches the 100-million-transition cap on both. A two-seed replay comparison finds no consistent benefit from expert-similarity admission. An earlier six-seed environment-count sweep is confounded by update rate and includes execution failures. These are descriptive pilot results, not evidence of statistical significance or real-world transfer. A combined scaling pilot was stopped before completing its first arm and provides no comparative result.
+\end{abstract}
+\begin{IEEEkeywords}
+deformable object manipulation, diffusion policy, distributional reinforcement learning, replay, wall-clock time
+\end{IEEEkeywords}
+\section{Introduction}
+A policy trained from demonstrations can supply useful behavior for an off-policy learner before the learner reliably completes a contact-rich task. Diffusion Policy (DP) models action sequences through iterative denoising \cite{chi}. In the DRLR setup considered here, a frozen DP also supplies candidate actions and successful-reference replay. The practical objective is a reliable \emph{learner-only} policy, not successful behavior under continued reference intervention.
+
+Return-distribution modeling \cite{bellemare}, replay design \cite{fedus}, and recent large-batch scaling methods such as FlashSAC \cite{flashsac} motivate several changes to this training loop. Their effects are not guaranteed to transfer independently to diffusion-assisted insertion. This paper groups the available DLO experiments by their shared task and endpoint. The companion ReacherHard report studies throughput and replay on a different task and is not pooled with these results \cite{reacherreport}. No new algorithm or confirmed deployment result is claimed.
+
+\section{Task and Evaluation}
+The task is nominal simulated DLO insertion, denoted DR0, using the native force-aware insertion setup. The policy observes a 51-dimensional state including force in the robot-base frame; the documented controller interval is 2 ms \cite{protocol}. This is a phase-one experiment with privileged RMA inputs. It does not evaluate history-only adaptation, a broader domain curriculum, or physical hardware.
+
+A successful DP checkpoint initializes the training reference. Successful-reference replay and online FIFO replay provide data for critic learning; the standard sampling mixture contains 30\% reference transitions. During warmup the actor is frozen. Thereafter target-critic comparison selects between learner and reference candidates; ties select the reference. These training interactions can be assisted and are not learner evaluation. The trial uses a disjoint learner-only screen of 100 episodes, approximately every five million training transitions, followed on a passing screen by a separate 512-episode learner-only evaluation. A score of at least 95\% on the latter is the acceptance gate. Evaluation and reference collection are outside the training transition count. A worker stops on acceptance or at its specified cap. Gate wall time is measured from the training-stage start through evaluation and includes compilation and evaluations. Repeated screening and gate use are not a substitute for one final untouched test set.
+
+\section{Experiment Design}
+\subsection{Scalar and Categorical Critics}
+The two critic arms use the same two-block width-256 inverted-residual twin-Q backbone, LayerNorm, seeds 6 and 7, frozen archived DP and successful replay, 256 environments, batch size 512, and two updates per vector step after 512,000 critic-only warmup transitions. The actor is the existing two-layer width-256 MLP. Both heads start with zero expected Q and select actions using expected values. The scalar head minimizes squared error to a clipped target. The categorical head models 101 bins on $[-15,100]$ and uses projected Bellman targets with cross-entropy \cite{bellemare}. Thus the treatment includes representation, target projection and loss, not an output-coordinate change in isolation. Each run has a 100M-transition cap \cite{protocol}.
+
+\subsection{Actor and Replay Comparisons}
+The actor comparison holds the categorical critic, replay and optimizer schedule fixed within each seed pair. It compares the existing width-256 two-layer ELU mean network with a width-70 FlashSAC-style mean network: input projection, two inverted residual blocks with fourfold expansion and BatchNorm, and output RMSNorm. Width was selected for comparable mean-network parameter counts, not equal layer widths. Gaussian scale head, bounded action distribution and DRLR update rule remain shared. BatchNorm statistics are maintained during optimization and used in rollout and evaluation. Both arms use the same recovered DP reference and replay within this comparison. The recovered checkpoint is not established to be identical to the archived reference in the critic pilot. The FlashSAC-style actor is a component adaptation, not a full FlashSAC implementation.
+
+In the separate replay comparison, a frozen expert-similarity flow favors transitions resembling successful reference data. After unfiltered warmup it samples 128 of 256 online transitions per step, whereas FIFO admits all. Both use the categorical critic, seeds 6 and 7, a 1M-slot online ring and the same within-pair reference \cite{protocol}. The treatment combines scoring with half admission; it does not isolate selection quality from the admission rate.
+
+\subsection{Environment Count}
+An earlier scalar-critic sweep used six seeds, approximately 512,000 warmup transitions, a 49.97M-transition cap, and 128--8192 environments. It kept two updates per vector step. Consequently, updates per new transition and warmup update counts decrease as environment count grows \cite{labnotes}. This experiment reports joint schedule outcomes rather than a controlled parallelism effect.
+
+\section{Results}
+\subsection{Matched Critic Pilot}
+Table~\ref{tab:critic} reports every completed critic arm. The categorical head reached the gate earlier in both transition count and wall time on both paired seeds. On seed 6 its earlier 10.02M evaluation scored 486/512, one success below the 95\% threshold; acceptance occurred at the next evaluation. Figure~\ref{fig:critic} shows the paired transition counts. Each observation is one trained policy, not 512 independent training runs.
+\begin{table}[t]
+\caption{DLO critic pilot: learner-only acceptance}
+\label{tab:critic}
+\centering\footnotesize
+\begin{tabular}{llrrr}
+\hline
+Seed & Head & Trans. (M) & Time (s) & Success \\
+\hline
+6 & Scalar & 40.05 & 10459 & 512/512 \\
+6 & Categorical & 15.03 & 5344 & 512/512 \\
+7 & Scalar & 30.04 & 6692 & 509/512 \\
+7 & Categorical & 10.02 & 2887 & 507/512 \\
+\hline
+\end{tabular}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/critic-gate}
+\caption{Training transitions to the independent gate in the matched critic pilot. Each pair is one seed; no uncertainty interval is inferred from two pairs.}
+\label{fig:critic}
+\end{figure}
+
+\subsection{Actor Architecture}
+Both MLP actors passed: seed 6 at 25.04M transitions and 5871 s with 512/512 successes, and seed 7 at 35.05M and 9023 s with 509/512. Both FlashSAC-style actors completed 100M transitions without a passing gate. Each scored 0/100 on all 20 scheduled learner-only progress screens. The approximately seven-hour full-budget durations for these unsuccessful jobs are not times to success. All four workers exited normally \cite{actorresults}. This comparison does not isolate the effect of residual blocks, BatchNorm or RMSNorm, and it cannot establish that the same architecture would fail under different training or normalization settings.
+
+\subsection{Replay Admission and Environment Count}
+FIFO and expert-similarity admission both scored 512/512 at 10.02M transitions for both seeds. Their gate times were 3084 versus 3005 s on seed 6, and 2797 versus 2904 s on seed 7. Both successful FIFO jobs preceded the repaired flow jobs, so launch order was not counterbalanced. There is no consistent speed or transition advantage in these pairs \cite{protocol}.
+
+In the six-seed environment sweep, pass/miss/error counts were 6/0/0 at 128 environments, 4/2/0 at 256, 2/4/0 at 512, 0/6/0 at 1024, 2/4/0 at 2048, and 0/0/6 at both 4096 and 8192 \cite{labnotes}. Execution errors are not gate failures. Since update rate per transition changes with environment count, these counts do not identify the cause of the differences.
+
+\section{Discussion and Limitations}
+The matched critic pilot favors the categorical representation-and-loss package under a common residual backbone. It cannot establish the effect of residual architecture against a conventional MLP, and the two pairs are insufficient for a general reliability claim. The actor comparison similarly tests a whole architecture package; the small width chosen for parameter parity and use of BatchNorm may interact with this optimizer and data distribution. Its reference differs in provenance from the critic pilot, so numerical gate times should not be compared across those studies as if obtained under a shared checkpoint.
+
+The DLO replay pilot differs from the ReacherHard flow experiments in task, score and retention rule; their results should not be pooled. The large-network, large-batch, many-environment, low-update DLO sweep passed smoke tests but was stopped by request during its first baseline arm, before any paired comparison. That categorical seed-6 baseline scored 0/100 on screens through 15.03M and was interrupted after its last logged step of 18.23M; it is not a failure at the cap. The completed seed-6 MLP actor run used matching checkpoint and replay hashes and also scored 0/100 through 15.03M, before passing at 25.04M. Their source patches and some scheduling settings differ, and matching screen scores do not establish numerical equivalence. The original DLO critic and replay result directories are not present in the current checkout; their numbers are transcribed from the saved experiment notes. The original pilot's checkpoint and replay identities cannot currently be compared with the recovered reference, so the cause of the earlier gate at 15.03M is unknown. The completed actor JSON is locally available but run artifacts are intentionally excluded from version control. Artifact provenance and reproducibility must be checked before external publication.
+
+A stronger test should use fresh paired seeds and a common hashed reference, followed by a separate untouched learner-only test panel. A factorial scalar/categorical by MLP/residual critic study is needed to estimate interactions between head and backbone. A completed scaling sweep is required before assessing wall-clock benefits, and interrupted, capped or crashed jobs must remain visible.
+
+\section{Conclusion}
+On nominal simulated DLO insertion, two matched seeds favored a categorical critic over a scalar critic on the shared residual backbone. The same number of seeds favored the current MLP actor over the tested FlashSAC-style actor, and expert-similarity admission showed no consistent advantage over FIFO. Larger independent campaigns, explicit architecture ablations and completed throughput experiments are required before turning these observations into general recommendations.
+
+\begin{thebibliography}{9}
+\bibitem{chi} C. Chi \emph{et al.}, ``Diffusion policy: Visuomotor policy learning via action diffusion,'' arXiv:2303.04137, 2023. \url{https://arxiv.org/abs/2303.04137}
+\bibitem{bellemare} M. G. Bellemare, W. Dabney, and R. Munos, ``A distributional perspective on reinforcement learning,'' in \emph{Proc. ICML}, PMLR 70, 2017, pp. 449--458. \url{https://proceedings.mlr.press/v70/bellemare17a.html}
+\bibitem{fedus} W. Fedus \emph{et al.}, ``Revisiting fundamentals of experience replay,'' in \emph{Proc. ICML}, PMLR 119, 2020, pp. 3061--3071. \url{https://proceedings.mlr.press/v119/fedus20a.html}
+\bibitem{flashsac} D. Kim \emph{et al.}, ``FlashSAC: Fast and stable off-policy reinforcement learning for high-dimensional robot control,'' arXiv:2604.04539, 2026. \url{https://arxiv.org/abs/2604.04539}
+\bibitem{protocol} DRL Test Lab, ``Nominal DLO insertion DRLR environment-count sweep,'' internal experiment notes, 2026; repository file \path{docs/dlo-env-sweep.md}.
+\bibitem{labnotes} DRL Test Lab, ``SuperSample,'' internal experiment notebook, 2026; repository file \path{notes/supersample.md}.
+\bibitem{actorresults} DRL Test Lab, ``DLO actor comparison,'' local run results, Dec. 2026; \path{runs/nominal-dlo-refined-reference-20261216/comparison/sweep_results.json}, not versioned.
+\bibitem{reacherreport} DRL Test Lab, ``Replay, Precision, and Throughput in Diffusion-Policy-Assisted Reinforcement Learning: ReacherHard Experiments,'' companion research draft, Dec. 2026; \path{docs/research-papers/reacherhard/paper.tex}.
+\end{thebibliography}
+\end{document}

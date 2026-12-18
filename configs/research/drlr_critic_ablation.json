@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "project_root": "../..",
+  "output_root": "../../runs/drlr_critic_ablation",
+  "workflow": "workflows.train_recursive_drlr_rma",
+  "inputs": ["../../runs/dp/models/final_model.json"],
+  "overrides": [
+    "il.checkpoint=runs/dp/models/final_model.pkl",
+    "+rl.critic_bins=101",
+    "+rl.critic_residual_width=256",
+    "+rl.critic_residual_blocks=2"
+  ],
+  "axes": {
+    "+rl.critic_backbone": ["mlp", "residual"],
+    "+rl.critic_value": ["scalar", "categorical"],
+    "seed": [11, 23, 37, 53, 71]
+  }
+}

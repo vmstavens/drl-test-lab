@@ -1,0 +1,88 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{cite}
+\usepackage{flushend}
+\title{Replay, Precision, and Throughput in Diffusion-Policy-Assisted Reinforcement Learning: ReacherHard Experiments}
+\author{\IEEEauthorblockN{DRL Test Lab}\\
+\IEEEauthorblockA{Research draft; authorship and affiliation to be confirmed}}
+\begin{document}
+\maketitle
+\begin{abstract}
+We investigate time to learner-only success in a diffusion-policy-assisted off-policy learner on ReacherHard. A 1024-environment FIFO baseline with 16 updates per vector step and batch size 512 reached sustained 90\% success on ten seeds in a median of 221.0 s; seven passed a stricter independent promotion gate. A single-seed profiling comparison found that doubling environment count at matched update rate accelerated a rollout probe 1.68 times but reduced a fused training window by only 1.45\%. Halving the update count reduced that window further while early held-out success decreased. Three-seed replay admission comparisons showed no consistent advantage for the tested normalizing-flow filters. In a separate ten-pair campaign, BF16 computation in the frozen diffusion policy's critic-target inference reached sustained 90\% sooner in eight pairs and passed ten promotion gates versus eight for FP32, although some jobs overlapped a DLO pilot. These results are task- and implementation-specific; they do not establish a general speedup or isolate every component of the tested critic package.
+\end{abstract}
+\begin{IEEEkeywords}
+off-policy reinforcement learning, simulation throughput, experience replay, mixed precision, diffusion policy
+\end{IEEEkeywords}
+\section{Introduction}
+For off-policy control, environment collection, replay sampling and optimization compete for the same wall-clock budget. Increasing simulation parallelism may have little impact when optimization is the bottleneck, and reducing update frequency may weaken learning \cite{fedus}. FlashSAC combines high data throughput, larger networks and norm controls with a low update rate \cite{flashsac}. Whether comparable adjustments help a diffusion-assisted learner depends on both computational cost and learner-only success.
+
+We report completed ReacherHard experiments from the DRL Test Lab notebook and the earlier dated report \cite{labnotes,oldreport}. The studies use a frozen Diffusion Policy (DP) \cite{chi} as a reference and candidate during training. We group simulation scaling, replay admission, target-inference precision, and a FlashSAC-inspired critic pilot here because they share this task and benchmark family. The separate DLO insertion manuscript uses a different evaluation protocol and is not included in cross-task averages \cite{dloreport}.
+
+\section{Experimental Setup}
+The principal ReacherHard comparisons share a DP checkpoint, successful reference replay, 512,000 critic-only warmup transitions, and an 8.192M-transition training cap unless otherwise stated. The usual minibatch contains 30\% successful-reference data and 70\% online replay. During assisted training the critic selects between reference and learner actions. Reported learning outcomes use the learner alone.
+
+For $E$ environments, $U$ updates per vector step, and minibatch size $B$, the post-warmup update-to-data ratio is $U/E$ and the replay-sample draws per new transition are $BU/E$. The principal milestone is the second of two successive 100-episode learner-only evaluations at or above 90\%. A separately seeded held-out endpoint and an independent 100-episode promotion panel assess quality; promotion requires 100/100. Some screening results prevent promotion evaluation, and an untriggered panel is not a pass. Timings to milestone include training, compilation and scheduled evaluation in the reported experimental protocol; fixed-cap and profiling timings are distinct metrics.
+
+The 1024-environment FIFO reference uses 16 updates per vector step and batch size 512, with a 1M-slot online ring in the ten-seed baseline. The 250k-capacity rerun and scaling comparisons are distinct experiments. GPU profiling was performed on an RTX 4090; transfer to another device is not established \cite{oldreport}.
+
+\section{Results}
+\subsection{Baseline and Environment Scaling}
+On seeds 4--13, the 1M-slot FIFO baseline reached sustained 90\% on all ten seeds. Median time to the milestone was 221.0 s (range 198.1--273.9 s), and the median transition count was 3.736M. Held-out endpoints ranged from 97/100 to 100/100. Seven of the ten seeds passed promotion \cite{labnotes}. The three-seed 250k-slot rerun had a 213.0 s median and held-out endpoints of 99--100/100; it is not the same ten-seed population \cite{researchnotes}.
+
+Table~\ref{tab:profile} and Fig.~\ref{fig:profile} show the seed-4 profile. Doubling environments while doubling updates preserves $U/E=1/64$. The rollout probe decreased from 0.450 to 0.268 s, a 1.68-fold improvement, while the fused window fell from 51.76 to 51.01 s. The corresponding optimizer probes each performed 2048 updates in approximately six seconds. At 2048 environments, reducing updates from 32 to 16 cut the fused window to 26.69 s but early held-out success fell from 52/100 to 11/100. These early quality observations are one-seed measurements, not final-convergence estimates \cite{labnotes}.
+\begin{table}[t]
+\caption{ReacherHard seed-4 throughput profile}
+\label{tab:profile}
+\centering\footnotesize
+\begin{tabular}{rrrrr}
+\hline
+Envs & Updates & Fused (s) & Rollout (s) & Held out \\
+\hline
+1024 & 16 & 51.76 & 0.450 & 43/100 \\
+2048 & 32 & 51.01 & 0.268 & 52/100 \\
+2048 & 16 & 26.69 & 0.270 & 11/100 \\
+\hline
+\end{tabular}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fused-window}
+\caption{Time for a 1,048,576-transition fused window on one seed; batch size 512. The 2048/16 arm has a lower update-to-data ratio than the other arms.}
+\label{fig:profile}
+\end{figure}
+
+In a separate three-seed convergence sweep, the 1024/16 FIFO reference reached both the sustained and held-out 90\% criteria in all three seeds at a 213.0 s median. The 2048/32 FIFO arm also met both criteria in all three, at a 234.1 s median; each passed two promotion panels. The 2048/16 FIFO arm met both criteria in two seeds and passed no promotion panels \cite{labnotes}. Thus faster rollout alone did not guarantee shorter time to reliable success.
+
+\subsection{Replay Admission}
+The original frozen normalizing-flow filter used stochastic admission weights derived from state, executed action and state change; in the 250k-slot comparison it retained approximately 89\% of post-warmup transitions. A rate-matched random control reached the milestone sooner than that flow on all three paired seeds by 17.2, 0.8 and 1.3 s. Random admission passed all three promotion panels; flow passed two. All final held-out scores were at least 99/100 \cite{oldreport}.
+
+At 2048 environments and 16 updates, a separate half-admission flow was slower than paired FIFO by 27.2 and 5.6 s on two seeds and faster by 39.5 s on the third. The 1024/16 FIFO reference reached the criterion sooner than half-flow on all three pairs. This does not establish that all selective replay is ineffective: these studies test particular scorers, retention rates and schedules \cite{labnotes,researchnotes}.
+
+\subsection{Frozen-Reference Target Precision}
+The target-inference benchmark applies BF16 to selected dense and convolution operations in the frozen DP used for critic targets; diffusion sampling, rollout DP, and actor and critic computations remain FP32. Four paired warm-state trials reduced median chunk time from 3.281 to 3.163 s (3.58\%). On 4096 sampled transitions, target-action selection differed on 33 transitions. These numerical and throughput probes are from one warmed seed-4 state \cite{oldreport}.
+
+A later snapshot completed ten training pairs, seeds 4--13. BF16 reached the sustained-90\% milestone sooner on eight pairs and passed all ten independent promotion panels; FP32 passed eight. Both seed-12 jobs overlapped an initial DLO experiment on the same GPU, and the seed-11 FP32 endpoint also overlapped. Excluding the seed-12 pair, BF16 was faster in eight of nine pairs with a median paired saving of 30.49 s. This descriptive comparison does not imply a causal hardware-only gain: the two precisions sometimes reached the threshold at different transition counts \cite{researchnotes}.
+
+\subsection{FlashSAC-Inspired Critic Package}
+An exploratory low-update, batch-4096 configuration combined a residual categorical critic with a higher actor learning rate. On seed 1 it reached sustained 90\% in 156.3 s with a 99/100 held-out endpoint, versus 244.3 s and 99/100 for the tuned 16-update FIFO benchmark. Across three paired seeds, the categorical package was faster twice but passed one promotion panel; the tuned control passed all three \cite{labnotes,researchnotes}. Architecture, normalization, learning schedule and other settings differ, so this is not an isolated test of a distributional head. The comparison also does not implement every FlashSAC contribution \cite{flashsac}.
+
+\section{Limitations and Future Work}
+The environment profile is a single-seed measurement, and the replay comparisons have three paired seeds. The precision result has ten pairs, but concurrent GPU workloads affect part of its timing evidence and all results remain specific to this task, device and implementation. A threshold time is censored for learners that do not reach the milestone; treating cap time as a successful convergence time would bias comparisons. The earlier saved report presents an eight-pair precision snapshot; this manuscript reports the later completed ten-pair notes, without rewriting the historical report \cite{oldreport,researchnotes}.
+
+The underlying historical ReacherHard run directories are not present in the current checkout; quantitative values here are transcribed from the committed research notebook and report. Raw artifacts and configurations must be recovered and verified before external publication. DLO experiments should use their own task-specific conclusions. The DLO scaling pilot was stopped before completing its first arm, and no new DLO wall-clock improvement is inferred from this ReacherHard study.
+
+\section{Conclusion}
+On the tested ReacherHard setup, reducing optimizer work improved throughput but could degrade learner quality; more parallel simulation alone gave little fused-window gain at a matched update rate. Neither tested replay filter provided a consistent advantage over its comparison. BF16 target inference produced a small measured per-chunk speedup and a promising ten-pair learning result, subject to overlapping workloads and the limitations of milestone timing.
+
+\begin{thebibliography}{9}
+\bibitem{fedus} W. Fedus \emph{et al.}, ``Revisiting fundamentals of experience replay,'' in \emph{Proc. ICML}, PMLR 119, 2020, pp. 3061--3071. \url{https://proceedings.mlr.press/v119/fedus20a.html}
+\bibitem{flashsac} D. Kim \emph{et al.}, ``FlashSAC: Fast and stable off-policy reinforcement learning for high-dimensional robot control,'' arXiv:2604.04539, 2026. \url{https://arxiv.org/abs/2604.04539}
+\bibitem{chi} C. Chi \emph{et al.}, ``Diffusion policy: Visuomotor policy learning via action diffusion,'' arXiv:2303.04137, 2023. \url{https://arxiv.org/abs/2303.04137}
+\bibitem{labnotes} DRL Test Lab, ``SuperSample,'' internal experiment notebook, 2026; repository file \path{notes/supersample.md}.
+\bibitem{oldreport} DRL Test Lab, ``Replay admission and wall-clock convergence in diffusion-policy-assisted DRLR,'' internal technical report, Dec. 13, 2026; \path{docs/super_sample/paper.md}.
+\bibitem{researchnotes} DRL Test Lab, ``SuperSample experiment notes,'' internal notes, 2026; repository file \path{docs/super_sample/notes.md}.
+\bibitem{dloreport} DRL Test Lab, ``Value Representation, Policy Architecture, and Replay in Diffusion-Policy-Assisted DLO Insertion: An Exploratory Study,'' companion research draft, Dec. 2026; \path{docs/research-papers/dlo/paper.tex}.
+\end{thebibliography}
+\end{document}

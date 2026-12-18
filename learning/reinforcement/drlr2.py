@@ -280,6 +280,18 @@ class Trainer:
         )
         flash_critic = self.rl.get("flash_critic")
         self.use_flash_critic = flash_critic is not None
+        backbone = self.rl.get("critic_backbone", "mlp")
+        value = self.rl.get("critic_value", "scalar")
+        if backbone not in {"mlp", "residual"} or value not in {
+            "scalar",
+            "categorical",
+        }:
+            raise ValueError("Unknown experimental critic backbone or value head")
+        self.experimental_critic = backbone != "mlp" or value != "scalar"
+        if self.use_flash_critic and (
+            "critic_backbone" in self.rl or "critic_value" in self.rl
+        ):
+            raise ValueError("Choose either flash_critic or the critic ablation")
         if self.use_flash_critic:
             if (
                 set(flash_critic) != {"width", "blocks", "bins"}
@@ -302,6 +314,25 @@ class Trainer:
                 discount=self.rl["discount_factor"],
                 polyak=self.rl["polyak"],
             )
+        elif self.experimental_critic:
+            from learning.reinforcement.critic_ablation import ExperimentalCritic
+
+            settings = {
+                "critic_bins": 101,
+                "critic_residual_width": 256,
+                "critic_residual_blocks": 2,
+                **self.rl,
+                "critic_backbone": backbone,
+                "critic_value": value,
+            }
+            if (
+                settings["critic_residual_width"] < 1
+                or settings["critic_residual_blocks"] < 1
+            ):
+                raise ValueError(
+                    "Residual critic width and block count must be positive"
+                )
+            self.critic = ExperimentalCritic(settings)
         else:
             self.critic = TwinQ(
                 tuple(self.rl["critic_hidden_sizes"]), self.rl["critic_layer_norm"]
@@ -355,7 +386,9 @@ class Trainer:
             q,
             q,
             self.actor_optimizer.init(params),
-            self.critic_optimizer.init(q["params"] if self.use_flash_critic else q),
+            self.critic_optimizer.init(
+                q["params"] if self.use_flash_critic or self.experimental_critic else q
+            ),
             log_alpha,
             self.alpha_optimizer.init(log_alpha),
             env,
@@ -502,6 +535,15 @@ class Trainer:
     def update_critic(self, state, batch, next_action, entropy):
         if self.use_flash_critic:
             return self.critic.update(
+                state,
+                batch,
+                next_action,
+                entropy,
+                self.critic_optimizer,
+                report_boundary=True,
+            )
+        if self.experimental_critic:
+            return self.critic.update(
                 state, batch, next_action, entropy, self.critic_optimizer
             )
         with self.optimizer_scope("DRLR_selected_action_rescore"):
@@ -533,7 +575,11 @@ class Trainer:
         target_q = optax.incremental_update(
             q_params, state.target_q_params, self.rl["polyak"]
         )
-        return q_params, target_q, q_opt, critic_loss, prediction, target
+        boundary = jp.mean(
+            (target <= self.rl["bellman_target_min"])
+            | (target >= self.rl["bellman_target_max"])
+        )
+        return q_params, target_q, q_opt, critic_loss, prediction, target, boundary
 
     def sample_update_batch(self, state, reference_replay, batch_size):
         with self.optimizer_scope("DRLR_replay_sampling"):
@@ -601,7 +647,7 @@ class Trainer:
             next_action = jp.where(use_reference, teacher, candidate)
             entropy = jp.where(use_reference[:, 0], 0.0, alpha * log_prob)
         with self.optimizer_scope("DRLR_critic_update"):
-            q_params, target_q, q_opt, critic_loss, prediction, target = (
+            q_params, target_q, q_opt, critic_loss, prediction, target, boundary = (
                 self.update_critic(state, batch, next_action, entropy)
             )
         error = prediction - target[:, None]
@@ -680,6 +726,7 @@ class Trainer:
         ), dict(
             actor_loss=loss,
             critic_loss=critic_loss,
+            bellman_target_boundary_fraction=boundary,
             bellman_target_mean=jp.mean(target),
             bellman_target_min=jp.min(target),
             bellman_target_max=jp.max(target),

@@ -1,0 +1,18 @@
+{
+  "native_commit": "2a2ec02424dfc9d639fe3f122a6f10447c04c609",
+  "seeds": [6, 7],
+  "confirmation_seeds": [8, 9, 10, 11, 12, 13],
+  "transition_cap": 100003840,
+  "evaluation_interval_transitions": 5000192,
+  "smoke_transition_cap": 1012736,
+  "promotion_threshold": 0.95,
+  "sample_interval_seconds": 5,
+  "arms": [
+    {"name": "baseline", "num_envs": 256, "batch_size": 512, "actor_width": 256, "critic_width": 256, "gradient_steps": 2},
+    {"name": "parallel_matched_rate", "num_envs": 1024, "batch_size": 512, "actor_width": 256, "critic_width": 256, "gradient_steps": 8},
+    {"name": "parallel_fewer", "num_envs": 1024, "batch_size": 512, "actor_width": 256, "critic_width": 256, "gradient_steps": 2},
+    {"name": "parallel_large_batch", "num_envs": 1024, "batch_size": 2048, "actor_width": 256, "critic_width": 256, "gradient_steps": 2},
+    {"name": "scaling_text_rate", "num_envs": 1024, "batch_size": 2048, "actor_width": 512, "critic_width": 512, "gradient_steps": 2},
+    {"name": "scaling_table_rate", "num_envs": 1024, "batch_size": 2048, "actor_width": 512, "critic_width": 512, "gradient_steps": 1}
+  ]
+}

@@ -96,7 +96,9 @@ class FlashSACCritic:
     def expected_value(self, logits):
         return jp.sum(jax.nn.softmax(logits, axis=-1) * self.support, axis=-1)
 
-    def update(self, state, batch, next_action, entropy, optimizer):
+    def update(
+        self, state, batch, next_action, entropy, optimizer, *, report_boundary=False
+    ):
         current = jp.concatenate((batch["observation"], batch["action"]), axis=-1)
         following = jp.concatenate((batch["next_observation"], next_action), axis=-1)
         paired = jp.concatenate((current, following), axis=0)
@@ -144,4 +146,7 @@ class FlashSACCritic:
             **target_stats,
         }
         target_value = jp.sum(target * self.support, axis=-1)
-        return online, target_critic, opt_state, critic_loss, prediction, target_value
+        result = online, target_critic, opt_state, critic_loss, prediction, target_value
+        if report_boundary:
+            return (*result, jp.mean(target[:, 0] + target[:, -1]))
+        return result

@@ -1,0 +1,11 @@
+{
+  "seeds": [6, 7],
+  "confirmation_seeds": [8, 9, 10, 11, 12, 13],
+  "original_control": {"name": "original_fused", "batch_size": 512, "updates": 2, "per_transitions": 256},
+  "arms": [
+    {"name": "batch512_standard", "batch_size": 512, "updates": 2, "per_transitions": 256},
+    {"name": "batch2048_standard", "batch_size": 2048, "updates": 2, "per_transitions": 256},
+    {"name": "batch512_few", "batch_size": 512, "updates": 1, "per_transitions": 1024},
+    {"name": "batch2048_few", "batch_size": 2048, "updates": 1, "per_transitions": 1024}
+  ]
+}

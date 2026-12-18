@@ -1,0 +1,26 @@
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -68,6 +68,7 @@
+     save_recovery,
+ )
+ from learning.reinforcement.dlo_distributional_critic import ResidualTwinQ, critic_loss
++from learning.reinforcement.dlo_scaling_critic import ScaledResidualTwinQ
+ from learning.reinforcement.episode_outcomes import (
+     FAILURE,
+     TIMEOUT,
+@@ -2753,7 +2754,14 @@
+             maximum = float(self.rl["bellman_target_max"])
+             if not minimum < 0 < maximum:
+                 raise ValueError("The matched critic support must bracket zero")
+-            research_critic = ResidualTwinQ(head, minimum, maximum)
++            width = int(self.rl.get("dlo_scaling_critic_width", 256))
++            if width <= 0:
++                raise ValueError("DLO scaling critic width must be positive")
++            research_critic = (
++                ResidualTwinQ(head, minimum, maximum)
++                if width == 256
++                else ScaledResidualTwinQ(head, minimum, maximum, width)
++            )
+         shared = tuple(map(int, self.rl.get("hidden_sizes", (256, 256))))
+         actor_hidden = tuple(map(int, self.rl.get("actor_hidden_sizes") or shared))
+         critic_hidden = tuple(map(int, self.rl.get("critic_hidden_sizes") or shared))

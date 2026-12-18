@@ -392,3 +392,274 @@ The latest FlashSAC-style checkpoint and TensorBoard sample were written at
 termination reason. The completed evidence favors the MLP on seed 6 through
 the observed checkpoints. The sweep has no completed comparison across seeds.
 [Local sweep results](../runs/nominal-dlo-actor-architecture-100m/sweep_results.json) · [Last FlashSAC-style evaluation](../runs/nominal-dlo-actor-architecture-100m/flashsac/seed_6/jobs/drlr2_rma_sparse_dr000_seed6/evaluation_progress.json)
+
+### Completed actor comparison on the recovered reference
+
+The later paired comparison finished on 17 December 2026 using a recovered DP
+reference and its verified successful replay. Both arms within each pair used
+that reference; it is not established to be identical to the archived reference
+used for the earlier critic and replay pilots.
+
+| Seed | Actor | Transitions | Learner-only gate | Time to gate |
+| ---: | --- | ---: | --- | ---: |
+| 6 | 256×2 MLP | 25,035,520 | 512/512, passed | 5,870.93 s |
+| 6 | FlashSAC-style | 100,000,000 | Not reached; 0/100 on all 20 progress screens | — |
+| 7 | FlashSAC-style | 100,000,000 | Not reached; 0/100 on all 20 progress screens | — |
+| 7 | 256×2 MLP | 35,045,120 | 509/512, passed | 9,022.81 s |
+
+All four workers exited normally. This two-seed comparison favors the MLP
+against the tested actor package, which changes residual blocks, BatchNorm and
+RMSNorm together. It does not isolate those components. The unsuccessful
+approximately seven-hour jobs report time to the cap, not time to success.
+[Local comparison results](../runs/nominal-dlo-refined-reference-20261216/comparison/sweep_results.json)
+
+## Replay batch size and update-frequency experiment
+
+This **prepared, not yet run** nominal DLO factorial experiment tests whether
+larger replay minibatches and fewer gradient updates improve the existing
+categorical-critic DRLR learner. Both factors are varied independently so that
+an improvement in the combined arm does not automatically get attributed to
+one of them.
+
+| Factorial arm | Replay batch | Updates per new transitions | Updates / transition | Replay samples / transition |
+| --- | ---: | ---: | ---: | ---: |
+| `batch512_standard` | 512 | 2 / 256 | 1 / 128 | 4 |
+| `batch2048_standard` | 2048 | 2 / 256 | 1 / 128 | 16 |
+| `batch512_few` | 512 | 1 / 1024 | 1 / 1024 | 0.5 |
+| `batch2048_few` | 2048 | 1 / 1024 | 1 / 1024 | 2 |
+
+A fifth arm, `original_fused`, repeats the conventional 512-batch, two
+post-warmup-updates-per-vector-step schedule using the original `fused_dp`
+execution mode and one critic update per vector step during warmup. The table
+shows rates after warmup. This control enables a direct comparison to the
+conventional schedule, while the four-arm factorial isolates the two factors
+within a common execution mode.
+
+The few-updates setting has the same *average* update rate as the GPU
+hyperparameter table's 2 / 2048 in the [FlashSAC paper](https://arxiv.org/html/2604.04539).
+The paper's main text instead states 2 / 1024. This experiment schedules one
+update every 1024 transitions, so its update spacing also differs from a
+schedule that applies two updates together. It is FlashSAC-inspired, not a
+full reproduction of FlashSAC.
+
+Each arm uses 256 environments, the same native 256×2 ELU MLP actor, the same
+LayerNorm residual 101-bin categorical twin critic, frozen DP checkpoint and
+successful-reference replay, learning rates, replay fractions, domain, seeds,
+training budget and learner-only evaluation gates as the categorical pilot. The
+batch size applies to the whole replay minibatch, including the configured
+successful-reference share. The current [experiment profile](../configs/research/dlo_batch_update_schedule.json)
+uses paired pilot seeds 6 and 7; confirmation uses fresh seeds 8–13. Arm order
+is reversed within each pair and rotated across pairs. The pilot has 10 jobs;
+the optional confirmation has 30. Each arm has a 100M
+transition cap and stops early after the same 95% independent 512-episode gate;
+100-episode learner-only progress screens run at the same intervals.
+
+The factorial arms apply the rate and batch changes during the **512,000-transition
+critic-only warmup**. Thus warmup performs 4,000 critic updates at the standard
+rate and 500 at the low rate, with the assigned batch size; the original fused
+control performs 2,000 warmup updates. Actor and target
+network update counts after warmup also change with update frequency. The
+experiment compares these complete schedules; it does not isolate a
+post-warmup-only effect or hold total replay sampling and optimizer steps fixed.
+
+The four factorial arms use the native `decoupled` execution mode because the
+fractional scheduler does not support `fused_dp`. This gives them a shared
+execution mode for wall-clock comparisons. The additional `original_fused`
+control uses the previous pilot's fused execution and original warmup cadence;
+its differences from factorial arms include execution mode as well as schedule.
+Record both
+transitions and wall time to the independent gate, the progress curves, actual
+gradient-update counts, and outcomes censored at the cap. A missed gate is not
+a time-to-gate observation. The paired two-seed pilot alone cannot establish a
+general improvement.
+
+Preview the design without any artifacts or execution:
+
+```bash
+.venv/bin/python -m tools.run_dlo_batch_update_sweep
+```
+
+Once an independently verified nominal DP reference is available and the GPU
+is free, set `TRAINER_ROOT` to a checkout containing pinned native commit
+`2a2ec02424dfc9d639fe3f122a6f10447c04c609` with its Python environment, and
+`REFERENCE` to the verified DP/bootstrap directory. Supply both flags without
+`--run` to validate the input hashes and preview exact commands. First run all
+five arms through the 1,012,480-transition smoke budget, including post-warmup
+updates:
+
+```bash
+.venv/bin/python -u -m tools.run_dlo_batch_update_sweep \
+  --trainer-root "$TRAINER_ROOT" --reference "$REFERENCE" --smoke --run
+```
+
+Only after all five arms report `smoke_passed`, run the paired pilot. After
+reviewing the pilot, the optional confirmation uses fresh seeds:
+
+```bash
+.venv/bin/python -u -m tools.run_dlo_batch_update_sweep \
+  --trainer-root "$TRAINER_ROOT" --reference "$REFERENCE" --run
+.venv/bin/python -u -m tools.run_dlo_batch_update_sweep \
+  --trainer-root "$TRAINER_ROOT" --reference "$REFERENCE" --confirmation --run
+```
+
+Use a fresh `--output` directory for a rerun. Plans record source and patch
+hashes, DP and replay hashes, arm settings and commands. The runner verifies
+actual scheduled update counts, including warmup, and saves each arm's log,
+learner-only gate and outcome in its run directory. The native DP bootstrap
+success gate remains mandatory; assisted training successes do not count as
+learner evaluation.
+
+## FlashSAC-inspired combined scaling sweep
+
+For moving this work to another machine, see the
+[DLO handoff](dlo-machine-handoff.md), including the separate source bundle,
+reference artifacts and checksum instructions.
+
+This sweep tests whether a larger categorical critic
+and actor, a larger replay batch, more parallel environments and fewer updates
+can reach the nominal DLO learner-only gate in less wall time. It keeps the
+existing 101-bin categorical critic, DP bootstrap, successful-reference replay,
+task and evaluation protocol. The six arms are:
+
+As of 18 December 2026, all six smoke arms passed and the paired pilot is
+stopped at the user's request during its first arm. No pilot comparison is
+complete at the reporting cutoff.
+
+The interrupted seed-6 baseline used the 101-bin categorical critic. It
+recorded 0/100 learner-only progress successes at 5,016,320, 10,021,120 and
+15,025,920 transitions; its last logged training step was 18,228,992. The
+supervisor recorded SIGTERM on 18 December in response to the user request;
+its `execution_error` outcome is a cancellation, not evidence of a machine
+crash or a learner that failed at the cap.
+
+The stopped baseline and the completed seed-6 MLP actor run used identical
+checkpoint, bootstrap replay, critic-module and critic-patch hashes, the same
+native commit, package versions and recorded hardware. Their resolved stage
+configurations differ in output directory, transition cap (100,000,000 versus
+100,003,840), evaluation interval and minimum (5,000,000 versus 5,000,192),
+and the added explicit scaling-critic width of 256. At that width the scaling
+patch selects the original residual critic. Their native source snapshots are
+not identical: the earlier actor experiment applied an additional research
+actor patch, while the scaling run used the scaling patch. Both runs scored
+0/100 through 15.03M, but their training metrics already differed: at 1,012,480
+transitions, the logged learner-selection probabilities were approximately
+0.444 and 0.520, respectively. These
+checks do not prove numerical equivalence or a cause for any difference.
+The earlier MLP run passed its learner-only gate at 25.04M. Other GPU compute
+processes overlapped the interrupted baseline, so its timing is not an isolated
+benchmark. [Stopped run](../runs/nominal-dlo-flash-scaling/sweep_results.json) ·
+[Recorded diagnostic state](../runs/nominal-dlo-flash-scaling/baseline/seed_6/diagnostics_state.json)
+
+The prior categorical-critic pilot reported acceptance at 15.03M on seed 6
+and 10.02M on seed 7. Its original `sweep_plan.json`, DP checkpoint and replay
+sidecar are not available in this checkout. Consequently the original hashes
+and resolved settings cannot be compared against the recovered reference, and
+the reason for the earlier acceptance remains unverified. The current critic
+module and patch match the versions recorded in commit `42bf48c`, but without
+the original run plan this does not prove which files the earlier job used.
+Recover the original
+pilot plan and reference artifacts before claiming that reference differences,
+implementation changes, stochastic variation or another factor caused it.
+
+| Arm | Environments | Actor / critic width | Replay batch | Updates / new transitions after warmup |
+| --- | ---: | ---: | ---: | ---: |
+| `baseline` | 256 | 256 / 256 | 512 | 2 / 256 |
+| `parallel_matched_rate` | 1024 | 256 / 256 | 512 | 8 / 1024 |
+| `parallel_fewer` | 1024 | 256 / 256 | 512 | 2 / 1024 |
+| `parallel_large_batch` | 1024 | 256 / 256 | 2048 | 2 / 1024 |
+| `scaling_text_rate` | 1024 | 512 / 512 | 2048 | 2 / 1024 |
+| `scaling_table_rate` | 1024 | 512 / 512 | 2048 | 1 / 1024 |
+
+The matched-rate arm checks the change in parallelism at the same post-warmup
+update rate. The next two arms add fewer updates and a larger batch. Comparing
+`parallel_large_batch` with `scaling_text_rate` changes both network widths;
+the last two compare update rates for the combined configuration. The paper's
+main text reports 2 updates per 1024 transitions, while its GPU hyperparameter
+table reports 2 per 2048. The latter is represented here by one update per
+1024 transitions, the same average rate but different spacing.
+
+This is a FlashSAC-inspired scaling test, not a full FlashSAC reproduction.
+The actor is the existing two-layer ELU MLP at the specified width; the critic
+uses the existing inverted residual blocks and LayerNorm at the specified width.
+FlashSAC's BatchNorm and cross-batch normalization, RMSNorm, weight projection
+and reward adaptation are not included. The two network widths change together,
+so a positive result cannot identify which network caused it. More
+parallelism also changes collection and update timing. During the shared
+512,000-transition critic-only warmup, the fused trainer performs one update
+per vector step: 2,000 updates with 256 environments and 500 with 1024. Thus
+`parallel_matched_rate` only matches the baseline's update rate *after* warmup.
+
+The [profile](../configs/research/dlo_flash_scaling.json) specifies paired pilot
+seeds 6 and 7 (12 jobs) and fresh confirmation seeds 8–13 (36 jobs). Arm order
+is reversed within each pair and rotated across pairs. Each job has a
+100,003,840-transition cap, and progress screens at intervals of 5,000,192
+transitions; it stops early after passing the independent 512-episode,
+95%-success learner-only gate. Compare success curves, actual update counts,
+transitions and wall time to the gate, including compilation and evaluations.
+Report jobs that miss the gate at the cap as censored, not as times to success.
+Two pilot seeds cannot establish reliable superiority. All arms in a comparison
+must use the same verified checkpoint and reference replay. The locally recovered
+DP reference passed its bootstrap gate, but is not established to be identical
+to the reference used in the original archived comparison.
+
+The runner is dry-run by default. It runs one job at a time, requires an idle
+NVIDIA compute GPU at launch, records the input and implementation hashes, and
+stops the sweep on execution failure, invalid results, diagnostic failure, or
+recognized GPU/kernel incidents. This availability check is a snapshot, not an
+exclusive GPU reservation. The actor comparison already running on this machine
+must finish before starting a new GPU sweep. Large settings can exhaust device
+or host memory; the smoke run checks execution, not long-term stability.
+
+Preview without creating artifacts:
+
+```bash
+.venv/bin/python -m tools.run_dlo_flash_scaling
+```
+
+Set `TRAINER_ROOT` to a local checkout containing native commit
+`2a2ec02424dfc9d639fe3f122a6f10447c04c609` and its Python environment, and
+`REFERENCE` to a verified DP and successful-reference replay directory. First
+preview the exact commands by omitting `--run`; then run all six arms through
+1,012,736 transitions, including post-warmup updates:
+
+```bash
+.venv/bin/python -m tools.run_dlo_flash_scaling \
+  --trainer-root "$TRAINER_ROOT" --reference "$REFERENCE" --smoke
+.venv/bin/python -u -m tools.run_dlo_flash_scaling \
+  --trainer-root "$TRAINER_ROOT" --reference "$REFERENCE" --smoke --run
+```
+
+Only after all six smoke jobs pass can a matching full pilot or confirmation
+use that smoke directory as proof. Review the pilot before confirmation:
+
+```bash
+.venv/bin/python -u -m tools.run_dlo_flash_scaling \
+  --trainer-root "$TRAINER_ROOT" --reference "$REFERENCE" --run \
+  --smoke-proof runs/nominal-dlo-flash-scaling-smoke
+.venv/bin/python -u -m tools.run_dlo_flash_scaling \
+  --trainer-root "$TRAINER_ROOT" --reference "$REFERENCE" --confirmation --run \
+  --smoke-proof runs/nominal-dlo-flash-scaling-smoke
+```
+
+Use a fresh `--output` directory for any rerun. In each job,
+`diagnostics_state.json` is written durably before launch and after exit;
+`resource_samples.jsonl` is flushed about every five seconds with host memory,
+pressure, disk, process and GPU readings, including visible GPU compute
+processes so other workloads can be identified. `terminal.log`, kernel snapshots and
+incident evidence are also saved. After a reboot, inspect an existing run with:
+
+```bash
+.venv/bin/python -m tools.run_dlo_flash_scaling \
+  --inspect runs/nominal-dlo-flash-scaling-smoke
+```
+
+Inspection reports changed boot IDs, incomplete worker markers and whatever
+current/previous kernel journal and pstore records are accessible; it does not
+infer a crash cause from a missing process or a SIGKILL. A sudden power loss or
+system hang can lose the last samples and prevent a final report. This account
+currently lacks access to the kernel journal and `/sys/fs/pstore`, so the report
+will explicitly indicate that those sources are unavailable. If an administrator
+has access and the system preserved the evidence, they can inspect it after a
+reboot using `sudo journalctl -k -b -1 --no-pager -n 1000` and
+`sudo ls /sys/fs/pstore`. No automatic reboot, privilege change or resume is
+performed.
