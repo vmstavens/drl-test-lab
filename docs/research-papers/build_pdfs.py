@@ -1,4 +1,4 @@
-"""Compile both IEEEtran manuscripts into PDFs without leaving LaTeX scratch files."""
+"""Compile the IEEEtran drafts into PDFs without leaving LaTeX scratch files."""
 
 import shutil
 import subprocess
@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-PAPERS = ("dlo", "reacherhard")
+PAPERS = ("dlo", "reacherhard", "dlo-gpu-capacity")
 
 
 def main():

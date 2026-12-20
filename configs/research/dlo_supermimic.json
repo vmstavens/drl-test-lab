@@ -1,0 +1,27 @@
+{
+  "seeds": [76, 77],
+  "trial": {
+    "start_transitions": 1000000,
+    "interval_transitions": 500000,
+    "horizon": 4,
+    "holdout_lanes": 32,
+    "fit_updates": 256,
+    "actor_updates": 64,
+    "batch_size": 256,
+    "validation_windows": 8192,
+    "minimum_events": 16,
+    "exercise": false
+  },
+  "smoke": {
+    "start_transitions": 513024,
+    "interval_transitions": 600000,
+    "horizon": 4,
+    "holdout_lanes": 32,
+    "fit_updates": 2,
+    "actor_updates": 2,
+    "batch_size": 32,
+    "validation_windows": 64,
+    "minimum_events": 16,
+    "exercise": true
+  }
+}

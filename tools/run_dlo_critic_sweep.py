@@ -73,6 +73,11 @@ def build_comparison(
             or set(seeds) & set(profile["seeds"])
         ):
             raise ValueError("Confirmation requires distinct seeds outside the pilot")
+        if any(
+            sidecar[key] != profile["confirmation_reference"][key]
+            for key in ("checkpoint_sha256", "replay_sha256")
+        ):
+            raise ValueError("Confirmation requires the original pilot DP and replay")
     if smoke:
         seeds = seeds[:1]
     for pair_index, seed in enumerate(seeds):
@@ -265,7 +270,7 @@ def main(argv=None):
         "--smoke", action="store_true", help="Check both heads past warmup on seed 6"
     )
     mode.add_argument(
-        "--confirmation", action="store_true", help="Run the six fresh paired seeds"
+        "--confirmation", action="store_true", help="Use the fresh paired seed list"
     )
     parser.add_argument("--run", action="store_true", help="Execute the selected jobs")
     args = parser.parse_args(argv)

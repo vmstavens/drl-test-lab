@@ -1,6 +1,7 @@
 {
   "native_commit": "2a2ec02424dfc9d639fe3f122a6f10447c04c609",
   "seeds": [6, 7],
+  "rate_matched_seeds": [50, 51, 52],
   "critic_head": "categorical",
   "num_envs": 256,
   "batch_size": 512,

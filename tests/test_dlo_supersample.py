@@ -159,10 +159,35 @@ def test_supersample_pairs_keep_dlo_training_contract_matched(tmp_path, monkeypa
         assert retry["arms"] == [
             a for a in paired["arms"] if a["mode"] == "expert_similarity"
         ]
+    rate_matched = run_dlo_supersample.build_comparison(
+        trainer, reference, flow, output, rate_matched=True
+    )
+    assert rate_matched["random_patch_sha256"] == digest(
+        run_dlo_supersample.RANDOM_PATCH
+    )
+    assert [(a["seed"], a["mode"]) for a in rate_matched["arms"]] == [
+        (50, "fifo"),
+        (50, "expert_similarity"),
+        (50, "random_half"),
+        (51, "expert_similarity"),
+        (51, "random_half"),
+        (51, "fifo"),
+        (52, "random_half"),
+        (52, "fifo"),
+        (52, "expert_similarity"),
+    ]
+    for arm in rate_matched["arms"]:
+        assert arm["rate_matched"]
+        if arm["mode"] == "random_half":
+            assert arm["admitted_per_vector_step"] == 128
+            assert "+sweep.drlr2.dlo_random_admission_count=128" in arm["command"]
+            assert not any("dlo_flow.path" in arg for arg in arm["command"])
     assert not output.exists()
 
 
-@pytest.mark.parametrize("mode, target", [("fifo", 256), ("expert_similarity", 128)])
+@pytest.mark.parametrize(
+    "mode, target", [("fifo", 256), ("expert_similarity", 128), ("random_half", 128)]
+)
 def test_smoke_checks_the_actual_post_warmup_admissions(tmp_path, mode, target):
     arm = {
         "seed": 6,
@@ -202,5 +227,10 @@ def test_smoke_checks_the_actual_post_warmup_admissions(tmp_path, mode, target):
     write_json(summary, payload)
     result = run_dlo_supersample.collect_admission_result(
         arm, tmp_path, 0, 60, 0.95, smoke=True
+    )
+    assert result["outcome"] == "invalid_summary"
+
+    result = run_dlo_supersample.collect_admission_result(
+        {**arm, "rate_matched": True}, tmp_path, 0, 60, 0.95, smoke=False
     )
     assert result["outcome"] == "invalid_summary"

@@ -1,7 +1,8 @@
 # Research paper drafts
 
-These are **exploratory research drafts**, with an evidence cutoff of 18 December
-2026. They use the IEEEtran conference LaTeX class, numerical references,
+These are **exploratory research drafts**. The DLO studies include evidence
+through 20 December 2026, and the ReacherHard cutoff is 18 December 2026.
+They use the IEEEtran conference LaTeX class, numerical references,
 two-column layout, tables and figures. The lab name is a placeholder, not a
 verified author list or affiliation. They have not been submitted and should
 not be described as IEEE publications.
@@ -12,13 +13,14 @@ not be described as IEEE publications.
 | --- | --- | --- |
 | [DLO insertion — PDF](dlo/paper.pdf) · [Browser preview](dlo/paper.html) · [LaTeX](dlo/paper.tex) | Matched scalar/categorical critics, actor architecture, replay admission and the earlier environment-count sweep. | These studies share the nominal DLO task and learner-only acceptance gate. They are separate comparisons, not one factorial experiment. |
 | [ReacherHard — PDF](reacherhard/paper.pdf) · [Browser preview](reacherhard/paper.html) · [LaTeX](reacherhard/paper.tex) | Throughput and update-rate profiles, FIFO and flow admission, mixed-precision target inference and the FlashSAC-inspired critic package. | These studies share a different benchmark and success protocol from DLO. The results should not be pooled across tasks. |
+| [DLO GPU memory and time to acceptance — PDF](dlo-gpu-capacity/paper.pdf) · [Browser preview](dlo-gpu-capacity/paper.html) · [LaTeX](dlo-gpu-capacity/paper.tex) | RTX 4090 telemetry, the archived six-seed environment sweep, fixed-checkpoint GPU probes and completed replay and actor-refinement pilots. | The [replay pilot](dlo-gpu-capacity/verification.md#paired-training-to-the-independent-gate) and [actor-refinement pilot](dlo-gpu-capacity/verification.md#completed-paired-results) measure wall time to independent learner-only acceptance. |
 
 The [13 December ReacherHard report](../super_sample/paper.md) remains an
 unchanged historical snapshot. Its precision analysis used eight pairs; the
-new companion reports the later completed ten-pair record. SuperMimic remains
-a [separate research track](../methods/supermimic.md#corrected-budgets-and-cartpole-diagnostic-rerun):
-its earlier campaign had a scheduling defect and no run passed the full target,
-so the evidence is not developed into a separate speedup paper here.
+new companion reports the later completed ten-pair record. The
+[earlier SuperMimic campaign](../methods/supermimic.md#corrected-budgets-and-cartpole-diagnostic-rerun)
+remains in the methods record. The DLO GPU paper reports the subsequent
+nominal DLO actor-refinement pilot.
 
 The DLO combined-scaling experiment passed all six smoke arms. Its paired pilot
 was stopped at the user's request during its first baseline arm, before any
@@ -26,6 +28,12 @@ paired comparison completed. Smoke tests are execution checks, not convergence
 or speed results. The manuscripts report the interruption as incomplete; the
 stopped job is not a failure at the training cap. Review the campaign's
 diagnostics before adding any future completed results.
+
+The DLO draft records the two-seed critic comparison. The
+[confirmation protocol](../dlo-env-sweep.md#confirmation-on-fresh-seeds)
+covers 20 new seed pairs. The [GPU investigation methods](dlo-gpu-capacity/README.md)
+describe telemetry and bounded probes, and the [verification record](dlo-gpu-capacity/verification.md)
+reports the follow-up evaluation and training comparisons.
 
 ## Keeping the drafts current
 
@@ -41,17 +49,19 @@ cutoff and rebuild both the PDF and browser preview after changing a draft.
 ## Evidence and limitations
 
 - The [DLO sweep notes](../dlo-env-sweep.md) contain the two-seed critic and
-  replay tables. Their original run directories are absent from this checkout;
-  the drafts transcribe the saved notes and identify that limitation.
-- The completed actor comparison is available locally in the ignored
-  `runs/nominal-dlo-refined-reference-20261216/comparison/sweep_results.json`.
-  Its recovered DP reference was shared within the actor comparison, but has
-  not been shown identical to the earlier archived critic reference.
+  replay tables. The completed critic gate results and configuration comparison
+  were checked against the original ignored run directory
+  `runs/nominal-dlo-distributional-critic-100m/`. Its checkpoint and replay
+  were verified against the archived plan and fixed in the confirmation profile.
+- The later actor comparison used one recovered reference for all its arms.
+  Its documented checkpoint and replay hashes differ from the original critic
+  pilot's verified hashes. The actor records are part of the
+  [separate handoff archive](../dlo-machine-handoff.md).
 - The [SuperSample notebook](../../notes/supersample.md) and
   [experiment notes](../super_sample/notes.md) preserve ReacherHard summaries,
   including the completed precision campaign. Historical raw run directories
   are absent here. Recover and verify source records before external publication.
-- The two figures are descriptive plots made from the values in those sources,
+- The figures are descriptive plots made from the values in those sources,
   not new statistical analyses. No uncertainty interval is inferred from two
   training seeds. Evaluation episodes are not treated as independent training
   replicates, and capped jobs are not reported as times to success.
@@ -61,7 +71,7 @@ cutoff and rebuild both the PDF and browser preview after changing a draft.
 ## Rebuild
 
 The editable sources are the `paper.tex` files. The browser previews use
-three local PNG pages each; open `paper.html` in a browser to read them in the
+local PNG pages. Open `paper.html` in a browser to read them in the
 same IEEE conference layout. They are generated from the LaTeX sources, so
 regenerate them after editing a manuscript.
 

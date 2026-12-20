@@ -4,9 +4,11 @@ The experiment code, configurations and notes are in this repository. Read
 [the DLO sweep notes](dlo-env-sweep.md) and the [research drafts](research-papers/README.md)
 for the results, limitations and the full scaling protocol. The six scaling
 smoke arms passed, but the pilot was deliberately stopped during its first
-baseline job; there is no completed scaling comparison. The earlier categorical
-critic pilot used a reference whose original artifacts are unavailable here.
-The recovered reference below has not been shown to be the same reference.
+baseline job; there is no completed scaling comparison. The recovered reference
+in this transfer has different checkpoint and replay hashes from the original
+categorical critic pilot. The [critic confirmation sweep](dlo-env-sweep.md#confirmation-on-fresh-seeds)
+uses the original archive under `runs/nominal-dlo-reference-20261203/`.
+To run that sweep on another machine, transfer the original archive separately.
 
 ## Transfer the local artifacts
 

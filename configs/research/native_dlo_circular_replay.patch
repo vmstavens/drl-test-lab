@@ -1,0 +1,54 @@
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -1874,6 +1874,16 @@
+         "warmup_vector_steps": trainer.warmup_vector_steps,
+         "warmup_transitions": trainer.warmup_budget.transitions,
+         "warmup_batch_size": trainer.warmup_batch_size,
++        "replay_storage": trainer.replay_storage,
++        "circular_replay": (
++            {
++                "capacity": len(state.replay_state.data),
++                "size": int(state.replay_state.size),
++                "oldest": int(state.replay_state.oldest),
++            }
++            if trainer.replay_storage == "circular"
++            else None
++        ),
+         "warmup_budget": trainer.warmup_budget.to_dict(),
+         "learn_during_warmup": trainer.learn_during_warmup,
+         "train_actor_during_warmup": trainer.train_actor_during_warmup,
+@@ -2653,6 +2663,13 @@
+         self.policy_optimizer = optax.adam(float(self.rl["actor_learning_rate"]))
+         self.q_optimizer = optax.adam(float(self.rl["critic_learning_rate"]))
+         self.alpha_optimizer = optax.adam(float(self.rl["entropy_learning_rate"]))
++        self.replay_storage = self.rl.get("dlo_replay_storage", "rolling")
++        if self.replay_storage not in ("rolling", "circular"):
++            raise ValueError(f"Unknown DLO replay storage: {self.replay_storage}")
++        if self.replay_storage == "circular" and (
++            not self.fused_train_chunk or self.n_step_return != 1
++        ):
++            raise ValueError("Circular replay requires fused uniform one-step replay")
+         self.replay = self._make_replay()
+         self.warmup_replay = (
+             self.replay
+@@ -2881,7 +2898,7 @@
+             if self.n_step_return > 1
+             else {}
+         )
+-        return replay_type(
++        queue = replay_type(
+             max_replay_size=int(self.rl["memory_size"]),
+             dummy_data_sample=dummy,
+             sample_batch_size=(
+@@ -2891,6 +2908,11 @@
+             ),
+             **kwargs,
+         )
++        if self.replay_storage == "circular":
++            from learning.reinforcement.dlo_circular_replay import CircularUniformQueue
++
++            return CircularUniformQueue(queue)
++        return queue
+ 
+     def _resolve_parent_actor(self) -> Path | None:
+         parent_checkpoint = self.config.get("parent_checkpoint")

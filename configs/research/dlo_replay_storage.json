@@ -1,0 +1,8 @@
+{
+  "seeds": [54, 55],
+  "confirmation_seeds": [56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75],
+  "arms": [
+    {"name": "rolling", "replay_storage": "rolling", "batch_size": 512, "gradient_steps": 2},
+    {"name": "circular", "replay_storage": "circular", "batch_size": 512, "gradient_steps": 2}
+  ]
+}

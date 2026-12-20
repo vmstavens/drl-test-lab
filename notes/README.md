@@ -13,9 +13,18 @@ A [four-arm DRLR critic ablation](../docs/methods/drlr-critic-ablation.md) is
 prepared to separate the residual critic package from the categorical value
 head on WorkbenchReach; it has not yet been run.
 
+The [nominal DLO critic confirmation sweep](../docs/dlo-env-sweep.md#confirmation-on-fresh-seeds)
+uses 20 fresh paired seeds with the original pilot checkpoint and replay.
+It measures transitions to the independent learner-only gate.
+
 The local SuperMimic PDF is the source for this implementation's method notes,
 including section 3 and appendices A–D. Preserve original attribution and any
 applicable distribution terms for papers.
+
+The nominal DLO SuperMimic trial compares short analytic policy refinement
+against native DRLR and a matched allowance for critic-only actor updates.
+All three use the same physical acceptance gate.
+[Trial protocol](../docs/methods/supermimic.md#nominal-dlo-analytic-gradient-trial)
 
 A [nominal DLO batch-size and update-frequency experiment](../docs/dlo-env-sweep.md#replay-batch-size-and-update-frequency-experiment)
 is prepared to test FlashSAC-inspired training throughput independently of the
@@ -27,4 +36,11 @@ updates, with durable resource and crash diagnostics. The pilot was stopped at
 the user's request during its first arm; no paired pilot comparison completed.
 
 The [research manuscript index](../docs/research-papers/README.md) groups the
-DLO and ReacherHard results into separate IEEE-format draft papers.
+DLO and ReacherHard results into separate IEEE-format draft papers. The
+[DLO GPU capacity study](../docs/research-papers/dlo-gpu-capacity/paper.pdf)
+investigates evaluation parallelism and replay minibatching while retaining a
+small training rollout population.
+The circular replay comparison tests the same uniform FIFO draws with
+different storage. Circular replay used roughly 2 GiB less GPU memory and
+passed the independent gate on both pilot seeds. Stage-to-gate time fell on
+one seed and rose on the other. [Paired pilot](../docs/research-papers/dlo-gpu-capacity/verification.md#paired-training-to-the-independent-gate)

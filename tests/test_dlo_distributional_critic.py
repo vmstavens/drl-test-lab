@@ -4,6 +4,7 @@ import json
 import jax
 import jax.numpy as jp
 import numpy as np
+import pytest
 
 from learning.sweeps.dlo_distributional_critic import (
     ResidualTwinQ,
@@ -66,14 +67,12 @@ def test_nominal_dlo_comparison_uses_fixed_replay_and_four_paired_arms(
     replay = reference / "bootstrap/reference.npz"
     replay.parent.mkdir()
     replay.write_bytes(b"replay")
+    reference_hashes = {
+        "checkpoint_sha256": hashlib.sha256(b"dp").hexdigest(),
+        "replay_sha256": hashlib.sha256(b"replay").hexdigest(),
+    }
     replay.with_suffix(".json").write_text(
-        json.dumps(
-            {
-                "checkpoint_sha256": hashlib.sha256(b"dp").hexdigest(),
-                "replay_sha256": hashlib.sha256(b"replay").hexdigest(),
-                "collection": {"batch_size": 64},
-            }
-        )
+        json.dumps({**reference_hashes, "collection": {"batch_size": 64}})
     )
     monkeypatch.setattr(run_dlo_critic_sweep.subprocess, "run", lambda *a, **k: None)
     output = tmp_path / "runs"
@@ -119,20 +118,29 @@ def test_nominal_dlo_comparison_uses_fixed_replay_and_four_paired_arms(
             "sweep.drlr2.evaluation_gate.minimum_transitions=1012480" in arm["command"]
         )
 
+    with pytest.raises(ValueError, match="original pilot DP and replay"):
+        run_dlo_critic_sweep.build_comparison(
+            trainer, reference, output, confirmation=True
+        )
+    profile = json.loads(run_dlo_critic_sweep.PROFILE.read_text())
+    profile["confirmation_reference"] = reference_hashes
+    test_profile = tmp_path / "profile.json"
+    test_profile.write_text(json.dumps(profile))
+    monkeypatch.setattr(run_dlo_critic_sweep, "PROFILE", test_profile)
     confirmation = run_dlo_critic_sweep.build_comparison(
         trainer, reference, output, confirmation=True
     )
     confirm_arms = confirmation["arms"]
     assert confirmation["confirmation"]
     assert [a["seed"] for a in confirm_arms] == [
-        s for s in range(8, 14) for _ in range(2)
+        s for s in range(8, 28) for _ in range(2)
     ]
     assert [a["critic_head"] for a in confirm_arms] == [
         "scalar",
         "categorical",
         "categorical",
         "scalar",
-    ] * 3
+    ] * 10
 
     def comparable(command):
         return [

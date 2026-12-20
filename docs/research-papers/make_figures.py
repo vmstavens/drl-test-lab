@@ -1,4 +1,4 @@
-"""Regenerate the two descriptive figures from the cited research notes."""
+"""Regenerate the descriptive figures from the cited experiment records."""
 
 from pathlib import Path
 
@@ -48,4 +48,30 @@ ax.set_ylabel("Fused window time (s)")
 ax.set_ylim(0, 63)
 for suffix in ("png", "eps"):
     fig.savefig(ROOT / f"reacherhard/figures/fused-window.{suffix}", dpi=300)
+
+plt.close(fig)
+fig, (rate_ax, gate_ax) = plt.subplots(
+    2, 1, figsize=(3.35, 3.6), sharex=True, layout="constrained"
+)
+x = np.arange(7)
+rate_ax.plot(x[:5], [2.936, 5.271, 8.121, 13.497, 18.469], "o-", color="#006b73")
+rate_ax.set_ylabel("Throughput (ktrans./s)")
+rate_ax.set_ylim(0, 20)
+rate_ax.grid(axis="y", color="#e1e6e9")
+passed = np.array([6, 4, 2, 0, 2, 0, 0])
+missed = np.array([0, 2, 4, 6, 4, 0, 0])
+gate_ax.bar(x, passed, color="#006b73", label="Passed")
+gate_ax.bar(x, missed, bottom=passed, color="#a8b7c1", label="Missed at cap")
+gate_ax.bar(
+    x, 6 - passed - missed, bottom=passed + missed, color="#bd7f28", label="OOM"
+)
+gate_ax.set_ylim(0, 8)
+gate_ax.set_yticks([0, 2, 4, 6])
+gate_ax.set_xticks(x, ["128", "256", "512", "1024", "2048", "4096", "8192"])
+gate_ax.set_xlabel("Training environments")
+gate_ax.set_ylabel("Seed count")
+gate_ax.legend(loc="upper center", ncols=3, frameon=False, fontsize=6.5)
+for suffix in ("png", "eps"):
+    figure = ROOT / "dlo-gpu-capacity/figures/environment-tradeoff"
+    fig.savefig(figure.with_suffix(f".{suffix}"), dpi=300)
 plt.close(fig)

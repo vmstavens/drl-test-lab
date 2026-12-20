@@ -1,0 +1,77 @@
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -159,6 +159,7 @@
+     episode_il_decisions: jax.Array
+     vector_step: jax.Array
+     gradient_updates: jax.Array
++    dlo_supermimic_state: object = None
+ 
+ 
+ @flax.struct.dataclass
+@@ -1384,6 +1385,43 @@
+         state = trainer.initialize(
+             warmup_callback=warmup_callback, recovery_template=recovering
+         )
++        research = None
++        if options := rl.get("dlo_supermimic"):
++            from learning.supermimic.dlo import DloSuperMimic
++
++            if (
++                config["task"]["name"] != "grasped_end_dlo_align_insert_base_force_original_physics"
++                or int(config["dr_level"]) != 0
++                or not privileged
++                or trainer.rma_spec.observation_dim != 51
++                or not trainer.include_previous_ema_action
++                or _uses_action_transform(trainer)
++                or bool(rl.get("action_ema_enabled"))
++                or not bool(rl.get("freeze_observation_normalizer"))
++                or type(trainer.replay) is not replay_buffers.UniformSamplingQueue
++                or not task["env"]["sparse_reward"]
++                or task["env"]["sparse_step_reward"] != -0.01
++                or task["env"]["sparse_reward_scale"] != 100.0
++                or task["env"]["sparse_terminal_penalty"] != 0.0
++                or not task["env"].get("sparse_step_reward_on_success", True)
++            ):
++                raise ValueError(
++                    "DLO SuperMimic requires the nominal rolling-replay trial contract"
++                )
++
++            def research_observation(env_state, previous):
++                return _append_previous_action(
++                    env_state.obs,
++                    previous,
++                    enabled=True,
++                    privileged=True,
++                    rma_spec=trainer.rma_spec,
++                )
++
++            research = DloSuperMimic(
++                trainer, environment, research_observation, options
++            )
++            state = state.replace(dlo_supermimic_state=research.initialize())
+         recovery = None
+         if recovering:
+             state, recovery = load_recovery(
+@@ -1719,6 +1757,13 @@
+             chunk_started = time.perf_counter()
+             state, metrics = trainer.train_chunk(state, chunk_steps)
+             jax.block_until_ready(metrics)
++            if research is not None:
++                real_transitions = int(state.vector_step) * num_envs
++                state, research_metrics = research.run_block(state, real_transitions)
++                for name, value in research_metrics.items():
++                    logger.writer.add_scalar(
++                        tag=name, value=value, timestep=real_transitions
++                    )
+             trainer.hil_serl.observe(
+                 metrics,
+                 gradient_updates=int(state.gradient_updates),
+@@ -1999,6 +2044,8 @@
+             steady_transitions / steady_seconds if steady_seconds else None
+         ),
+     }
++    if research is not None:
++        summary["dlo_supermimic"] = research.summary(state)
+     (output_dir / "summary.json").write_text(
+         json.dumps(summary, indent=2), encoding="utf-8"
+     )

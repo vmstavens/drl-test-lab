@@ -1,0 +1,68 @@
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -2673,7 +2673,14 @@
+         self.replay = self._make_replay()
+         self.dlo_flow = None
+         flow = self.rl.get("dlo_flow")
+-        if flow is not None:
++        random_count = self.rl.get("dlo_random_admission_count")
++        if flow is not None and random_count is not None:
++            raise ValueError("Choose one replay admission policy")
++        self.dlo_admission_count = None
++        if flow is not None or random_count is not None:
++            self.dlo_admission_count = int(
++                random_count if flow is None else flow["count"]
++            )
+             if (
+                 not self.rl.get("dlo_measure_replay_admission")
+                 or config.get("dr_level") != 0
+@@ -2681,11 +2688,13 @@
+                 or self.n_step_return != 1
+                 or self.rma_spec.observation_dim != OBSERVABLE_DIM
+                 or not self.privileged
+-                or not 1 <= int(flow["count"]) <= self.num_envs
++                or not 1 <= self.dlo_admission_count <= self.num_envs
+             ):
+-                raise ValueError("DLO flow admission requires nominal one-step DRLR")
+-            self.dlo_flow = load_expert_similarity(flow, config["reference_replay_path"])
+-            self.dlo_flow_count = int(flow["count"])
++                raise ValueError("Filtered admission requires nominal one-step DRLR")
++            if flow is not None:
++                self.dlo_flow = load_expert_similarity(
++                    flow, config["reference_replay_path"]
++                )
+         load_expert_dataset = bool(self.rl.get("load_expert_dataset", True))
+         if not load_expert_dataset and not self.exact_candidate_selection:
+             raise ValueError(
+@@ -4333,19 +4342,23 @@
+         )
+         admission_counts = jnp.zeros(4, dtype=jnp.int32)
+         admitted = jnp.ones_like(done)
+-        if self.dlo_flow is None:
++        if self.dlo_admission_count is None:
+             replay_state = self.replay.insert_internal(state.replay_state, transition)
+         else:
+             def filter_and_insert(_):
+-                scores = self.dlo_flow(
+-                    {
+-                        "observation": transition.observation,
+-                        "action": transition.action,
+-                        "next_observation": pre_reset_observation(next_env_state),
+-                    }
++                weights = (
++                    jnp.ones((self.num_envs,), dtype=jnp.float32)
++                    if self.dlo_flow is None
++                    else self.dlo_flow(
++                        {
++                            "observation": transition.observation,
++                            "action": transition.action,
++                            "next_observation": pre_reset_observation(next_env_state),
++                        }
++                    )
+                 )
+                 mask = weighted_admission_mask(
+-                    jax.random.fold_in(key, 6417), scores, self.dlo_flow_count
++                    jax.random.fold_in(key, 6417), weights, self.dlo_admission_count
+                 )
+                 return insert_masked(self.replay, state.replay_state, transition, mask), mask
+ 

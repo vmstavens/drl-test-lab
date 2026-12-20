@@ -1,0 +1,217 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{cite}
+\usepackage{flushend}
+\title{Using GPU Memory Headroom to Reduce Time to Learner-Only Acceptance in DP-Assisted DRLR+RMA}
+\author{\IEEEauthorblockN{DRL Test Lab}\\
+\IEEEauthorblockA{Research draft; authorship and affiliation to be confirmed}}
+\begin{document}
+\maketitle
+\begin{abstract}
+We investigate how to use spare GPU memory to shorten training time while retaining stable learning on nominal simulated deformable linear object (DLO) insertion. Six archived seeds passed the learner-only gate at 128 environments, and none passed at 1024 under a schedule that also cut the update-to-data ratio eightfold. On a near-threshold checkpoint, the 100-slot screen took 36.5\% longer than the 50-slot screen and fell below the screening threshold. The independent panel ran 28.1\% faster at 128 slots, scoring 484/512 compared with 492/512 at 64 slots. Circular replay saved about 2\,GiB on both pilot seeds, reducing time to acceptance by 50.3\% on one and increasing it by 8.9\% on the other. Replacing two 512-row updates with one 1024-row update reduced time by 8.1\% on the first seed and increased it by 54.2\% on the second. In a separate two-seed actor-refinement pilot, all six runs passed. Extra critic-only actor updates yielded no speed gain, and the learned model never qualified to provide imagined gradients.
+\end{abstract}
+\begin{IEEEkeywords}
+robot learning, distributional reinforcement learning, GPU memory, diffusion policy, time to acceptance
+\end{IEEEkeywords}
+
+\section{Objective and Experimental Scope}
+The task is nominal DLO insertion (DR0) in the native force-aware simulator \cite{protocol}. Phase-one DRLR uses a frozen Diffusion Policy (DP) in training and a privileged Rapid Motor Adaptation (RMA) actor. It retains the executed normalized action in history and uses a successful-reference replay partition. A screen uses 100 learner-only episodes. A passing screen triggers a disjoint 512-episode evaluation at 95\% success, requiring at least 487 successes. The fixed comparison holds the DP checkpoint and replay, actor and critic backbone, physics and control intervals, action and observation contracts, and evaluation seeds constant. End-to-end timing includes startup, compilation, warmup, online training, checkpoint I/O, and evaluation. Phase-two history adaptation is a separate workload with a student-only acceptance gate. The evidence here concerns phase one.
+
+Let $E$ be training environments, $U$ optimizer steps per vector step after warmup, and $B$ total replay minibatch size. Define
+\begin{equation}
+r_{\mathrm{update}} = U/E, \qquad
+r_{\mathrm{draw}} = BU/E .
+\end{equation}
+The latter counts sampled replay rows per fresh transition, including repeated draws and successful-reference rows. These ratios characterize different changes in replay use \cite{fedus}. Two optimizer steps of 512 rows and one of 1024 rows draw the same total at fixed $E$. They yield different gradient averaging, Adam state updates, actor updates, and target-network updates.
+
+\section{Measured Baselines}
+\subsection{Physical Capacity and Device Activity}
+On 19 December 2026, we collected 25 one-second NVIDIA samples from 16:58:47 to 16:59:11 CET during the 256-world scalar arm of seed 8. GPU memory was 24,564\,MiB total, with 6,956\,MiB used and 17,126\,MiB free. The display and driver also shared the device. JAX preallocation was disabled. The two nearest training log reports were 3378 and 3398 transitions/s. GPU utilization read 100\% in all 25 samples. NVIDIA defines this counter as time with at least one active kernel \cite{nvml}. It gives no direct measure of multiprocessor occupancy or processing headroom. The memory activity counter was 5--9\% and measures time spent accessing global memory. Bandwidth requires a separate measurement. The memory readings describe one training window and leave allocation peaks at initialization, shape changes, and evaluation unresolved.
+
+A second ordinary CUDA process can fit in memory yet time-share execution with the first \cite{cuda}. It therefore requires its own throughput and peak-memory experiment. The ongoing confirmation compares critic heads on 20 paired seeds. Concurrent profiling would affect its reported wall time and risk reproducing the allocation failures seen when earlier DLO and ReacherHard workloads overlapped \cite{reach,protocol}.
+
+\subsection{Compilation and First Execution}
+Fig.~\ref{fig:compile-memory} separates XLA compilation from execution of the same 256-world, 512-row, two-update fixture. The default process peaked at 8916\,MiB of sampled board memory during compilation and 12,266\,MiB at first execution, with the latter peak persisting in warmed runs. The JAX pool held 1282\,MiB through compilation and reached 4354\,MiB at first execution. Disabling autotuning lowered the JAX live peak through compilation from 1252 to 793\,MiB, inside the same pool reservation. The sampled execution peak changed by 6\,MiB and the warmed chunk took 2.239\,s versus 1.261\,s with default tuning. These measurements cover one cold process per setting. Autotuning profiles GPU kernels during compilation, and the selected kernels can affect warmed execution \cite{autotune,followup}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/compile-memory}
+\caption{Board memory aligned to the compilation and execution markers. The paused scalar worker remains allocated in both traces. Samples are spaced by 200\,ms.}
+\label{fig:compile-memory}
+\end{figure}
+
+The six 4096-world jobs in the archive reached the first progress evaluation. Warp failed to allocate staging buffers in its first evaluation chunk. The six 8192-world jobs failed in Warp staging during initialization. Both widths used staged CUDA graphs. Comparing staged and non-staged Warp graph capture through the original 50-slot evaluation would test the allocation site directly. Check recapture overhead, fixed-capacity buffer overflows and seeded evaluation before comparing training time \cite{mjwarp,followup}.
+
+\subsection{Archived Environment Sweep}
+Fig.~\ref{fig:env} derives from the six-seed scalar-critic archive. Median steady-state throughput rose from 2936 to 13,497 transitions/s between 128 and 1024 environments. Gate passes fell from six to zero within the 49.97M-transition cap. At 256 environments, all six seeds had higher throughput than at 128. Three passed with shorter total stage times, one passed with a longer stage time, and two missed the gate \cite{followup}. The 2048 setting passed twice, and all 12 workers at 4096 and 8192 logged out-of-memory errors. The experiment fixed two optimizer steps per vector step after warmup and one during warmup. At 128 environments that meant 16 joint optimizer steps per 1024 new transitions and 4000 warmup updates. At 1024 it meant two joint steps per 1024 and 500 warmup updates. Both learning cadence and data collection changed between those settings. The evidence supports a reliable small-width reference and motivates a width test with both update ratios controlled.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/environment-tradeoff}
+\caption{Historical nominal DLO environment sweep. Top: median logged steady-state throughput for completed runs. Bottom: gate outcomes for seeds 0--5 at each width. Gradient updates per transition changed with width.}
+\label{fig:env}
+\end{figure}
+
+The separate 256-world matched critic pilot reached the learner-only gate in 10.02--15.03M transitions with categorical Q and 30.04--40.05M with scalar Q. The first three of 20 fresh confirmation pairs also passed with both heads. Categorical Q reached the gate with 50.0--71.4\% fewer transitions on those pairs. We use the categorical recipe as the execution-study control while the rest of the confirmation runs. The wider combined-scaling pilot stopped during its first baseline on a different reference. Its smoke outcomes describe execution and provide no paired convergence measurements \cite{protocol}.
+
+\subsection{Where Wall Time Can Be Saved}
+Five learner-only screens of the live scalar seed took 9.9--254.3\,s each and 603.4\,s in total through 25.04M transitions. That is 11.3\% of logged worker time through the fifth screen. A hypothetical halving of screen time alone would have saved 5.6\% of that interval. This is a bound for that scenario, and evaluation workloads can differ sharply with episode length. The compiled evaluator refills finished slots from a seed-indexed reset pool \cite{native}. Increasing evaluation width can shorten tail latency while leaving training collection at 256. The benchmark must compare outcomes episode by episode on the same actor and same seeds. An equal number of successes can hide different per-seed outcomes.
+
+The independent ReacherHard profile illustrates why phase separation matters. At a matched update rate, doubling its rollout width sped up the rollout probe 1.68 times, while a fused training window changed from 51.76 to 51.01\,s. Halving its optimizer steps cut the window to 26.69\,s and reduced early held-out success from 52/100 to 11/100 on that seed \cite{reach}. These ratios motivate direct DLO profiling. The DLO stage includes a four-step frozen DP during collection and in sampled critic targets, alongside Warp physics, replay sampling, Q evaluation and backpropagation. Their shares need to be measured on DLO.
+
+\section{Bounded GPU Probes}
+\label{sec:bench}
+We benchmarked the archived seed-6 categorical stage on the same RTX 4090 with NVIDIA driver 595.99.02 and JAX 0.10.2. The live worker remained resident in GPU memory during a 309.9\,s pause and resumed in the same process. The pause interval is recorded separately for the confirmation timing audit. GPU activity dropped to zero before the probes began. The evaluation probe held a frozen learner checkpoint, 100 progress seeds, and the episode horizon fixed. The training probe restored policy, critic, optimizer, RNG, and replay from the archived accepted-stage snapshot into a freshly reset simulator. Timed repeats began at the same state. The snapshot omits the original simulator state. The probe measures execution cost and numerical health over a short chunk.
+
+\subsection{Evaluation Width}
+At widths 50 and 100 the warmed median times were 19.24 and 13.15\,s, respectively, from two repeats per width. The first calls took 37.37 and 34.12\,s and included compilation. All 100 seeded episodes succeeded in each trial. Episode lengths varied even between repeats at the same width: five to eight of the 100 lengths differed from the first trial at that width. The first calls at different widths differed on 16 lengths. Width order was fixed and timings are descriptive. Peak sampled board memory during the probe was 8016\,MiB, up from 6956\,MiB with only the paused worker and display resident. The result supports testing wider evaluation with near-threshold policies and long timeout-heavy trajectories before changing acceptance runs.
+
+The follow-up loaded the earlier checkpoint from the same seed at 10.02M transitions. In the archived run it scored 97/100 on the screen and 486/512 on promotion, one success below acceptance. Using the same checkpoint and screen seeds, the 50-slot first call scored 98/100 in 259.71\,s. The 100-slot first call scored 90/100 in 354.54\,s. Nine seeds succeeded only at 50 slots and one only at 100. Both ran for 7500 vector steps. The wider screen exceeded the baseline time by 36.5\% and would have skipped promotion.
+
+On the disjoint 512-seed promotion panel, the 64-slot first call passed with 492/512 in 771.15\,s. The 128-slot first call took 554.65\,s, a 28.1\% reduction, and missed with 484/512. Of 44 discordant seeds, 26 succeeded only at 64 slots and 18 only at 128. The archived 486/512 and repeat 492/512 at 64 slots show variation at fixed width. These first-call comparisons include compilation and do not isolate the effect of width from GPU execution variation. The paired training pilot keeps the original widths on both panels \cite{followup}.
+
+\subsection{Training Minibatch and Update Count}
+Tab.~\ref{tab:timed} shows 64 vector steps (16,384 transitions) per chunk at 256 training environments in fused DP mode. Each case used a fresh process, one cold call, and three warmed repeats. Losses were finite and measured update counts were 128, 128 and 64, respectively. All cases fit. Peak board usage was 12,266--12,268\,MiB, including the paused learner and display. JAX allocator peaks are lower because they measure memory managed by the probe's JAX allocator.
+
+\begin{table}[t]
+\centering
+\caption{Checkpoint-based timing on one 256-world DLO fixture}
+\label{tab:timed}
+\footnotesize
+\begin{tabular}{rrrrr}
+\hline
+Batch & Updates/step & First (s) & Warm (s) & JAX peak (MiB)\\
+\hline
+512 & 2 & 24.73 & 1.265 & 2222\\
+1024 & 2 & 26.68 & 1.416 & 2261\\
+1024 & 1 & 25.46 & 1.107 & 2252\\
+\hline
+\end{tabular}
+\end{table}
+
+Doubling batch at two updates raised warmed chunk time by 11.9\%. The 1024-row single-update case retained four replay draws per collected transition and reduced warmed chunk time by 12.5\%. If that ratio carried over to a full stage, the candidate could use up to 14.3\% more joint transitions before losing its training-only time advantage. That extrapolation is unverified. The nominal control probe processed about 12,950 transitions/s, whereas the archived categorical run logged about 3804 transitions/s in steady state. The short trials start from reset physics and exclude the worker's host loop. They rank execution candidates on that fixture. Sustained latency in contact-rich trajectories, stability and gate outcomes require complete runs.
+
+\subsection{Circular Replay Storage}
+The baseline Brax queue moves the full 628\,MB online buffer on every insertion after it fills. Circular storage writes the incoming rows and maps each draw from chronological to physical indices. CPU and CUDA tests matched sampled rows and RNG state given the same inserted transitions. The isolated full-size CUDA queue workload took 44.58\,ms with rolling storage and 0.438\,ms with circular storage for 16 insertions and two draws per insertion.
+
+The fused test kept the 512-row batch and two updates per vector step. Four processes in rolling, circular, circular and rolling order ran the same 64-step fixture with one first call and three warmed repeats each. Pooled warmed medians were 1.2664 and 1.0915\,s, a 13.8\% reduction. Every chunk performed 128 updates and ended with the same replay RNG. Losses were finite and varied slightly across repeats within each layout \cite{followup}.
+
+After replay filled in the seed 28 pilot, board memory was 12,774\,MiB with rolling storage and 10,724\,MiB with circular storage over the same 2.81--3.31M transition interval. Both measurements include the resident memory of the suspended critic sweep \cite{followup}.
+
+\section{Experiments in Priority Order}
+\subsection{Execution Changes With a Fixed Learning Recipe}
+Profile a complete nominal 256-world categorical run with a trace window covering rollout, replay sampling, critic-target DP, optimizer, and the host gaps around evaluation and checkpointing. Use device synchronization at timing boundaries and record both allocator live peaks and board memory \cite{jaxprofile}. A longer trace samples initialization and late-run evaluation shapes in addition to the warmed joint chunk. Preserve the 512-row minibatch, one warmup update per vector step, two joint updates, actor/RNG ordering, and successful-reference replay. Select execution changes based on measured time saved:
+\begin{itemize}
+\item Keep 50 progress slots and 64 promotion slots in the training comparison. Use repeated trials at each width with the same seeds to estimate execution variation before reconsidering the alternatives.
+\item Measure first compilation and warmed execution separately. A private persistent JAX compilation cache may amortize repeated seed-run initialization. Check for actual cache hits and preserve environment and executable provenance \cite{jaxcache}. This reduces startup for repeated trials and uses disk storage.
+\item If profiling shows allocation stalls, compare the current grow-on-demand setting with a bounded preallocated JAX pool on the isolated GPU. Size it from observed peaks and retain space for Warp, CUDA libraries, evaluation and the display. The pool limit governs JAX allocations \cite{jaxmem}.
+\item If a trace shows host staging or replay gather costs, reuse resident inputs and static shapes where possible. If teacher inference dominates, first profile exact compiled FP32 execution. Lower precision is a separate numerical variant. Compare normalized actions, both critic margins, the teacher/learner decision flip rate, and the independent gate. A cache of stochastic DP actions changes repeated-draw and RNG semantics and requires a separate learning study.
+\end{itemize}
+
+\subsection{Spend Memory on the Optimizer at 256 Worlds}
+Keep the same 512,000-transition critic-only warmup with 2000 updates at minibatch 512. Test two batch sizes and two post-warmup update counts in the same execution mode. Tab.~\ref{tab:schedule} gives the contrasts. Changing post-warmup batch size independently needs a phase-specific research control. The existing batch/update launcher offers an initial diagnostic and also changes warmup settings in its factorial arms \cite{protocol}. Average draws, update timing, replay occupancy, and the exact number of completed updates should be recorded. A larger replay capacity also changes sample age and retention and is a separate lower-priority experiment.
+
+\begin{table}[t]
+\centering
+\caption{Proposed joint-phase test at 256 rollout environments}
+\label{tab:schedule}
+\footnotesize
+\begin{tabular}{lrrrr}
+\hline
+Arm & Batch & Updates & Update rate & Draw rate\\
+\hline
+Control & 512 & 2 & $1/128$ & 4\\
+Larger batch & 1024 & 2 & $1/128$ & 8\\
+Fewer updates & 512 & 1 & $1/256$ & 2\\
+Matched draws & 1024 & 1 & $1/256$ & 4\\
+\hline
+\end{tabular}
+\end{table}
+
+The equal-draw contrast exchanges parameter-update frequency for a larger batch. A faster chunk can still require extra transitions to pass or reduce the fraction of successful seeds. High replay ratios can help some methods \cite{redq}. FlashSAC combines reduced gradient counts with architecture, normalization and stability controls \cite{flashsac}. Its results provide candidates to test under this task's fixed learner contract.
+
+The paired pilot uses fresh seeds 28 and 29. Circular replay and the equal-draw schedule share one rolling-replay control at each seed, and the order reverses between seeds. All arms retain the original successful-reference data, 100M cap, and evaluation widths. An isolated warmup sampler keeps the 512-row minibatch and preserves the replay and RNG update rules during critic-only warmup. The study retains the original 30\% reference mix with integer rounding. The resulting joint step draws 308 reference rows in the baseline and 307 in the single-update arm \cite{followup}.
+
+For seed 28, rolling replay passed the disjoint learner-only panel with 505/512 successes at 20,030,720 transitions and 6535.60\,s from stage start. Circular replay passed with 512/512 successes at 10,021,120 transitions and 3247.85\,s, a 50.3\% reduction in time to acceptance. The larger minibatch scored 512/512 at 20,030,720 transitions and 6006.92\,s, an 8.1\% reduction from the shared control. All three arms used the same seed panels \cite{followup}.
+
+On seed 29, rolling replay passed at 15,025,920 transitions with 512/512 successes in 4639.59\,s. Circular replay missed at 10,021,120 transitions (480/512) and passed at the control's transition count (512/512), taking 5051.21\,s, or 8.9\% longer. It spent 504.46\,s more in evaluation across all screens and panels. The larger minibatch passed at 20,030,720 transitions with 511/512 successes in 7152.02\,s, or 54.2\% longer. Each candidate won one of the two paired timing comparisons \cite{followup}.
+
+\subsection{Reconsider Larger Rollout Populations With Matched Rates}
+If collection is a measured bottleneck, compare 256 and 512 training worlds before testing 1024. Hold the batch at 512 and match the 256-world reference at 2000 warmup updates over 512,000 transitions. That requires two critic-only updates per step at 512 worlds and four at 1024. Match joint rates with four and eight updates per step, respectively. The fused trainer currently performs one warmup update per vector step and rejects a fractional update schedule. The already prepared 1024-world matched-rate arm holds only the post-warmup rate constant \cite{protocol}. Use a separate phase-aware research configuration for the fully matched comparison. Align screening and caps across widths, for example 5,000,192 and 100,003,840 transitions, and rerun the 256-world control on that clock. Matched averages still change the order of collection and updates. Compare policy drift, replay age, and gate outcomes with matched seeds.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/supermimic-pilot}
+\caption{Nominal DLO actor-refinement pilot. Panel (a) shows stage wall time to independent acceptance, with within-seed results joined. Open timing markers identify imagined arms with zero extra actor updates. Panels (b) and (c) show all learner-only screens on the two training seeds. The dotted line marks the 95/100 threshold for independent evaluation.}
+\label{fig:supermimic-pilot}
+\end{figure*}
+
+\section{Decision Rule and Limitations}
+For each candidate, first complete a bounded smoke run that includes post-warmup optimization and evaluation. Record cold/warm timing, device and allocator peak memory, actual transition and update counts, finite losses, replay coverage and GPU failures. Use fresh paired training seeds and rotate execution order for the next stage. Predeclare acceptable reliability relative to the reference, then compare per-head gate pass counts, paired transitions to the gate, and paired wall time to the gate. Report exhausted budgets and execution failures separately. For completed passes, a useful decomposition is
+\begin{equation}
+\begin{split}
+T_{\mathrm{gate}}={}&T_{\mathrm{init}}+T_{\mathrm{warmup}}+
+  N_{\mathrm{joint}}/\bar R_{\mathrm{joint}}\\
+ &+T_{\mathrm{eval}}+T_{\mathrm{I/O}},
+\end{split}
+\end{equation}
+where $\bar R_{\mathrm{joint}}$ excludes evaluation and host checkpoint time. The measured wall clock remains the primary timing result. If a candidate runs joint training 20\% faster, requiring more than 20\% extra joint transitions consumes the training-only gain. A time-to-gate win also requires that setup and evaluation overhead stay within the saved time. Report uncertainty at the paired training-seed level and select the fastest configuration among those that meet the reliability and execution criteria.
+
+The results apply to the pinned nominal task on one device. The archive confounds environment count with optimizer cadence and provides a fixed-stage reference for this study. Multi-process queuing may improve finished jobs per day, a separate endpoint from the time of one learner run. Test it as a dedicated sequential-versus-concurrent comparison after verifying per-process peaks and headroom. A full recursive training speedup still requires timing each accepted-parent stage and separate student adaptation under its own learner-only gate.
+
+\section{SuperMimic-Inspired Actor Refinement}
+SuperMimic reports fast analytic policy learning through a differentiable world model for humanoid motion tracking \cite{supermimic}. In nominal DLO, we test whether short imagined gradients reduce wall time to the same independent insertion gate. The experiment retains the native categorical DRLR learner, physical simulator data collection, original successful-reference data, and the 256-world training shape. It compares native training, native training with extra deterministic actor updates through the twin critic on real replay, and native training with extra actor updates through four imagined steps (8\,ms) and a terminal twin-critic value. The two refinement arms start at 1M real transitions, allow up to 64 extra actor updates every 500k transitions, and reuse the native policy optimizer. Seeds 76 and 77 run the three arms in opposite orders \cite{imaginationprotocol}.
+
+The model fits chronological replay windows and holds 32 simulator lanes out of model fitting. At each refinement opportunity it must improve state and force prediction over persistence, improve outcome calibration over a constant prior, and observe sufficient successful examples. A subsequent simulator check compares the learned one-step action derivative to finite differences on held-out lanes. The imagined actor receives extra updates only in blocks that pass these checks. All three arms use the original 100-episode screen and the disjoint 512-episode learner-only evaluation, with 487 successes required for acceptance. Stage wall time includes fitting, simulator probes, refinement, and evaluation. Cases with zero qualified actor blocks are reported as runs without exposure to the model treatment \cite{imaginationprotocol}.
+
+\subsection{Paired Results}
+All six runs passed the independent panel (Table~\ref{tab:supermimic-pilot} and Fig.~\ref{fig:supermimic-pilot}). On seed 76, the critic-only arm used the same number of transitions and took 2.30\,s longer than the native control (0.05\%). On seed 77, it required one additional screening interval (5,004,800 transitions) and took 22.76 minutes longer (26.58\%). The extra actor updates themselves took under five seconds per seed. The seed-77 critic-only screens scored 0, 71, 0, and 100 successes at successive checkpoints \cite{followup}.
+
+\begin{table}[t]
+\centering
+\caption{Outcomes at learner-only acceptance}
+\label{tab:supermimic-pilot}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{rlrrrr}
+\hline
+Seed & Arm & Trans. (M) & Successes & Time (min) & Extra updates\\
+\hline
+76 & Native & 15.026 & 512/512 & 81.12 & 0\\
+76 & Critic-only & 15.026 & 503/512 & 81.16 & 1856\\
+76 & Imagined & 10.021 & 500/512 & 69.01 & 0\\
+77 & Native & 15.026 & 498/512 & 85.61 & 0\\
+77 & Critic-only & 20.031 & 512/512 & 108.37 & 2496\\
+77 & Imagined & 10.021 & 492/512 & 48.32 & 0\\
+\hline
+\end{tabular}
+\end{table}
+
+The imagined configuration passed one screening interval earlier than its native control on each seed, with 14.93\% and 43.56\% less wall time, respectively. Together the two runs fit 38 model blocks. Eight cleared the prediction, outcome and event-support checks. All eight fell below the simulator sensitivity threshold of 0.20, with cosines from $-0.013$ to 0.081. Fitting, validation and probing took 26.54\,s in total, and the probes used 4096 additional simulator transitions. Both runs performed zero imagined actor updates. The raw timing contrasts therefore describe the configured runs with model fitting and probing, and the effect of imagined gradients remains unmeasured \cite{followup}.
+
+Evaluation time also varied across runs. Two native screens on seed 77 took 737.30\,s and 85.00\,s despite executing 15,000 vector steps each. With two paired seeds, the time and transition differences describe this pilot. They cannot establish a typical speedup or a population pass rate \cite{followup}.
+
+\section{Conclusion}
+The phase-marked 256-world memory peak occurred on first execution and persisted through warm training. Circular replay reduced the warmed memory footprint on both training seeds. All arms in the replay pilot passed the independent gate, and each variant was faster on one seed and slower on the other. Wider evaluation changed both decisions on the near-threshold checkpoint. In the actor-refinement pilot, extra critic-only actor updates did not shorten time to acceptance on either seed. The learned model failed every simulator sensitivity check, leaving the effect of imagined actor updates unmeasured. The observed replay memory saving supports a separate capacity test with the update rate and learner-only evaluation held fixed.
+
+\begin{thebibliography}{16}
+\bibitem{protocol} DRL Test Lab, Nominal DLO insertion DRLR environment-count sweep, internal experiment notes, 2026. \path{docs/dlo-env-sweep.md}.
+\bibitem{followup} DRL Test Lab, End-to-end verification on nominal DLO, follow-up experiment record, 2026. \path{docs/research-papers/dlo-gpu-capacity/verification.md}.
+\bibitem{fedus} W. Fedus \emph{et al.}, Revisiting fundamentals of experience replay, in \emph{Proc. ICML}, 2020. \url{https://proceedings.mlr.press/v119/fedus20a.html}.
+\bibitem{nvml} NVIDIA, NVIDIA System Management Interface, utilization and frame-buffer memory definitions. \url{https://docs.nvidia.com/deploy/nvidia-smi/}.
+\bibitem{cuda} NVIDIA, \emph{CUDA C++ Programming Guide}, ver. 13.0, concurrent kernel execution. \url{https://docs.nvidia.com/cuda/archive/13.0.0/cuda-c-programming-guide/}.
+\bibitem{autotune} OpenXLA Project, GPU determinism and autotuning. \url{https://openxla.org/xla/determinism}.
+\bibitem{mjwarp} MuJoCo authors, MuJoCo XLA, CUDA graph modes, version 3.7. \url{https://mujoco.readthedocs.io/en/3.7.0/mjx.html}.
+\bibitem{reach} DRL Test Lab, Replay, Precision, and Throughput on ReacherHard, companion draft, 2026. \path{docs/research-papers/reacherhard/paper.tex}.
+\bibitem{native} DRL Test Lab, native DLO trainer and compiled rollout source, rev. \texttt{2a2ec02424df}, with the archived critic patch.
+\bibitem{jaxprofile} JAX authors, Benchmarking and profiling. \url{https://docs.jax.dev/en/latest/201/profiling.html}.
+\bibitem{jaxcache} JAX authors, Persistent compilation cache. \url{https://docs.jax.dev/en/latest/persistent_compilation_cache.html}.
+\bibitem{jaxmem} JAX authors, GPU memory allocation. \url{https://docs.jax.dev/en/latest/gpu_memory_allocation.html}.
+\bibitem{redq} X. Chen \emph{et al.}, Randomized ensembled double Q-learning: Learning fast without a model, in \emph{Proc. ICLR}, 2021. \url{https://arxiv.org/abs/2101.05982}.
+\bibitem{flashsac} D. Kim \emph{et al.}, FlashSAC: Fast and stable off-policy reinforcement learning for high-dimensional robot control, arXiv:2604.04539, 2026. \url{https://arxiv.org/abs/2604.04539}.
+\bibitem{supermimic} Q. Liao \emph{et al.}, SuperMimic: Scaling humanoid whole-body control with one differentiable world model, arXiv:2610.28480v3, 2026. \url{https://arxiv.org/abs/2610.28480v3}.
+\bibitem{imaginationprotocol} DRL Test Lab, SuperMimic research track, nominal DLO analytic-gradient protocol, 2026. \path{docs/methods/supermimic.md}.
+\end{thebibliography}
+\end{document}

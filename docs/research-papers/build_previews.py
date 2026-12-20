@@ -8,13 +8,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PAPERS = {
-    "dlo": "Value Representation, Policy Architecture, and Replay in DLO Insertion",
-    "reacherhard": "Replay, Precision, and Throughput on ReacherHard",
+    "dlo": (
+        "Value Representation, Policy Architecture, and Replay in DLO Insertion",
+        "19 December 2026",
+    ),
+    "reacherhard": (
+        "Replay, Precision, and Throughput on ReacherHard",
+        "18 December 2026",
+    ),
+    "dlo-gpu-capacity": (
+        "Using GPU Memory Headroom to Reduce Time to Learner-Only Acceptance",
+        "20 December 2026",
+    ),
 }
 
 
 def main():
-    for key, title in PAPERS.items():
+    for key, (title, cut_off) in PAPERS.items():
         source = ROOT / key
         pages = source / "pages"
         pages.mkdir(exist_ok=True)
@@ -89,7 +99,7 @@ main {{ max-width: 860px; margin: auto; padding: 0 1rem 2rem; }}
   main {{ max-width: none; padding: 0; }} .page {{ box-shadow: none; margin: 0;
   break-after: page; }} }}
 </style></head><body><header><h1>{html.escape(title)}</h1>
-<p>IEEE conference-format research draft · 18 December 2026</p>
+<p>IEEE conference-format research draft · {html.escape(cut_off)}</p>
 <p><a href="paper.pdf">Compiled PDF</a> ·
 <a href="paper.tex">Editable LaTeX source</a> ·
 <a href="../README.md">Evidence and build notes</a></p></header>

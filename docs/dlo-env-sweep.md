@@ -193,7 +193,8 @@ over the worker's full lifetime.
 
 All four runs passed the independent 95% learner-only gate on 14 December
 2026. Wall time starts at native stage startup and includes training and
-evaluation through the passing gate.
+evaluation through the passing gate. The resolved stage configurations for
+each pair differed only in critic head and output directory.
 
 | Seed | Critic | Training transitions to gate | Wall time to gate | Gate successes |
 | ---: | --- | ---: | ---: | ---: |
@@ -210,15 +211,62 @@ two paired training seeds at DR0. [Sweep results](../runs/nominal-dlo-distributi
 
 ### Confirmation on fresh seeds
 
-The confirmation sweep uses six fresh paired training seeds, 8–13. Each
-pair runs both heads and alternates the order across seeds. Both heads
-retain the pilot settings, including the 100M cap, 5M screening schedule,
-and independent 512-episode 95% gate. Report gate pass counts across all
-seeds and paired transitions and wall time to the gate for pairs in which
-both heads pass. Keep the pilot results visible alongside the fresh pairs.
+The confirmation sweep started with 20 fresh paired training seeds,
+8–27, for 40 sequential jobs. Each pair runs both heads, with the head that
+runs first alternating across seeds. Both heads retain the pilot settings,
+including the 100M cap, 5M screening schedule, and independent 512-episode
+95% learner-only gate. The launcher checks both input hashes against the
+[confirmation profile](../configs/research/dlo_distributional_critic.json),
+which pins the archived pilot DP and successful-reference replay. The
+completed pilot logs and the original reference are separate from the
+recovered-reference handoff. The archived and current plans also match on
+the native commit, critic and trainer patch digests.
 
-Preview the confirmation command without `--run`. Execute it after the
-pilot finishes and the GPU is available for the confirmation sweep.
+The primary outcome is training transitions to the gate. If both heads pass,
+the one that passes sooner in transitions wins. If only one passes and the
+other completes at the cap, the passing head wins. Equal passing transition
+counts and pairs in which both complete at the cap without passing are ties.
+Report wins, losses, ties, and incomplete or invalid pairs separately. Keep
+execution failures visible in the per-arm results and in each head's
+pass-count denominator across the 20 planned seeds.
+
+Use a two-sided exact sign test at 5% on the wins and losses, keeping the
+two pilot seeds out of the test. With 20 non-tied pairs, 15 wins give
+a p-value of 0.0414. If the true win probability among non-tied pairs is 80%, that
+sample size gives about 80% power. Ties and incomplete pairs reduce the
+effective sample size. Report per-head pass counts and the median paired
+percentage reduction in transitions among pairs where both pass. Report
+wall time to the gate as secondary, with capped arms recorded separately.
+[NIST sign test](https://itl.nist.gov/div898/software/dataplot/refman1/auxillar/signtest.htm)
+
+The scalar seed-8 worker was suspended for 309.9 seconds on 19 December for
+the [GPU capacity probes](research-papers/dlo-gpu-capacity/README.md). It
+resumed in the same process with the same settings. Flag the pause in both
+job and time-to-gate wall-clock comparisons for that arm. Its exact interval
+is recorded in `runs/dlo-gpu-capacity-20261219/pause-window.txt`.
+
+The [evaluation-width verification](research-papers/dlo-gpu-capacity/verification.md#evaluation-acceptance-near-the-threshold)
+paused the same scalar worker for another 1,961.1 seconds, from 17:18:27.785
+to 17:51:08.868 CET. The subsequent replay probes paused it for 214.9 seconds
+from 17:51:08.890 to 17:54:43.766 CET. Both pauses span the 30.04M-transition
+progress screen. The same worker resumed. Keep these interruptions visible
+in the raw wall time for this arm.
+
+The [compilation memory probe](research-papers/dlo-gpu-capacity/verification.md#first-call-gpu-memory-and-larger-training-widths)
+paused the same worker for 107.3 seconds from 17:58:29.676 to 18:00:16.950 CET.
+This pause began after the 30.04M-transition screen completed with 86/100.
+
+The [fresh replay validation](research-papers/dlo-gpu-capacity/verification.md#paired-training-to-the-independent-gate)
+suspended the same scalar worker and sweep from 18:02:25 CET on 19 December
+to 03:26:39 CET on 20 December (33,854.20 s). Its supervisor restored both
+after the three-arm GPU smoke and six-arm paired pilot. This pause affects
+the scalar arm's raw elapsed time. The exact window is recorded in
+`runs/nominal-dlo-replay-variants-20261219/pause-window.txt`.
+
+The archived pilot averaged 3.53 worker hours per pair, or about 71 hours
+for 20 pairs at the same pace on one GPU. More jobs reaching the cap would
+increase that time. Preview the command without `--run`, then use an idle GPU
+for the sweep. The default reference is `runs/nominal-dlo-reference-20261203`.
 
 ```bash
 .venv/bin/python -u -m tools.run_dlo_critic_sweep \
@@ -228,6 +276,32 @@ pilot finishes and the GPU is available for the confirmation sweep.
 ```bash
 .venv/bin/tensorboard --logdir runs/nominal-dlo-distributional-critic-100m-confirmation
 ```
+
+#### Interim results on 20 December 2026
+
+Both heads passed on each of the first three completed pairs. The categorical
+head reached acceptance in fewer transitions on all three. The first three
+pairs are 3 of the 20 planned pairs, and the formal sign test is pending.
+
+| Seed | Scalar transitions to gate | Categorical transitions to gate | Categorical reduction |
+| ---: | ---: | ---: | ---: |
+| 8 | 35,045,120 | 10,021,120 | 71.4% |
+| 9 | 25,035,520 | 10,021,120 | 60.0% |
+| 10 | 30,040,320 | 15,025,920 | 50.0% |
+
+The categorical arm also passed seed 11 at 10,021,120 transitions with
+507/512 successes. Its scalar counterpart was still pending at this readout.
+The raw seed-8 scalar timing includes the recorded GPU pauses. The
+[SuperMimic CUDA smoke](research-papers/dlo-gpu-capacity/verification.md#first-cuda-smoke-on-20-december-2026)
+paused the scalar seed-11 worker at 11:24:33.480 CET on 20 December and
+restored the same worker at 11:39:41.588 CET (908.11 s).
+A diagnostic paused it again from 11:41:10.607 to 11:52:14.065 CET
+(663.46 s). The same worker resumed between the diagnostic and the corrected
+SuperMimic campaign. The corrected campaign paused that worker from
+11:52:14.097 to 19:59:51.737 CET (29,257.64 s) and restored it after the
+six-arm pilot. Those pauses are included in its raw elapsed time.
+[Confirmation results](../runs/nominal-dlo-distributional-critic-100m-confirmation/sweep_results.json) ·
+[Corrected campaign pause](../runs/nominal-dlo-supermimic-20261220-comparison/pause-window.txt)
 
 ## Expert-similarity replay admission sweep
 
@@ -397,8 +471,8 @@ the observed checkpoints. The sweep has no completed comparison across seeds.
 
 The later paired comparison finished on 17 December 2026 using a recovered DP
 reference and its verified successful replay. Both arms within each pair used
-that reference; it is not established to be identical to the archived reference
-used for the earlier critic and replay pilots.
+that reference. Its documented checkpoint and replay hashes differ from the
+verified archive used for the earlier critic and replay pilots.
 
 | Seed | Actor | Transitions | Learner-only gate | Time to gate |
 | ---: | --- | ---: | --- | ---: |
@@ -550,16 +624,15 @@ processes overlapped the interrupted baseline, so its timing is not an isolated
 benchmark. [Stopped run](../runs/nominal-dlo-flash-scaling/sweep_results.json) ·
 [Recorded diagnostic state](../runs/nominal-dlo-flash-scaling/baseline/seed_6/diagnostics_state.json)
 
-The prior categorical-critic pilot reported acceptance at 15.03M on seed 6
-and 10.02M on seed 7. Its original `sweep_plan.json`, DP checkpoint and replay
-sidecar are not available in this checkout. Consequently the original hashes
-and resolved settings cannot be compared against the recovered reference, and
-the reason for the earlier acceptance remains unverified. The current critic
-module and patch match the versions recorded in commit `42bf48c`, but without
-the original run plan this does not prove which files the earlier job used.
-Recover the original
-pilot plan and reference artifacts before claiming that reference differences,
-implementation changes, stochastic variation or another factor caused it.
+The archived categorical-critic pilot reached acceptance at 15.03M on seed 6
+and 10.02M on seed 7. The local pilot plan and stage summaries verify those
+outcomes and record the original critic-module and patch hashes, which match
+the current critic implementation. The actual original DP checkpoint and
+replay match the pilot plan, and both hashes differ from those documented for
+the recovered reference used in the stopped scaling run. The two references
+and scheduling differences prevent a controlled comparison of those runs.
+The reason for the earlier acceptance remains unresolved.
+[Original pilot plan](../runs/nominal-dlo-distributional-critic-100m/sweep_plan.json)
 
 | Arm | Environments | Actor / critic width | Replay batch | Updates / new transitions after warmup |
 | --- | ---: | ---: | ---: | ---: |

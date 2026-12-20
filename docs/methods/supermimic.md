@@ -1,5 +1,8 @@
 # SuperMimic research track
 
+The [nominal DLO trial](#nominal-dlo-analytic-gradient-trial) tests the analytic
+rollout mechanism inside the existing insertion learner.
+
 This is an independent, from-scratch implementation of the learning mechanism in
 [SuperMimic](../../notes/super-mimic.pdf), sections 3 and appendices A–D. It is a
 research adaptation to reaching and dexterous manipulation. It does not reproduce
@@ -1083,3 +1086,108 @@ Inspect `validation/normalized_return`, `validation/target_streak`,
 `model/qualified`, `model/reward_return`, `model/bootstrap_return` and
 `diagnostics/*`. `status.json` and `results.csv` retain pilot failures and skipped
 seeds rather than presenting them as successful comparisons.
+## Nominal DLO analytic-gradient trial
+
+SuperMimic's revised manuscript reports reaching the released SONIC motion
+tracker's return in three hours on one H100. The authors report separate
+advantages from cheaper imagined steps and first-order policy gradients.
+Their benchmark uses humanoid motion tracking on a motion library. The DLO
+test measures its own physical transition count and stage wall time at the
+independent insertion gate. [SuperMimic v3](https://arxiv.org/abs/2610.28480v3) ·
+[Authors' timing comparison](https://supermimic.github.io/)
+
+The trial pins the same nominal DR0 trainer revision, DP checkpoint and
+successful-reference replay used by the categorical critic pilot. All arms
+start fresh and retain 256 worlds, one 512-row critic update per warmup step,
+two 512-row updates per joint step, a 100M real-training-transition cap and
+the original real-simulator progress and promotion panels. A 95/100 screen
+at the 5M-transition cadence triggers the disjoint 512-episode evaluation,
+with at least 487 successes required. The evaluator uses 50 progress slots
+and 64 promotion slots, with seed ranges starting at 2,027,090,900 and
+2,026,090,900, respectively. All arms use these same ranges. Seed 76 runs
+the arms in table order. Seed 77 reverses it.
+
+| Arm | Additional actor updates after the native chunk |
+| --- | --- |
+| `native` | Original categorical DRLR learner |
+| `q_only` | Deterministic actor gradients through the frozen twin critic on real replay observations |
+| `imagined` | Gradients through four learned steps (8 ms), soft survival, and the same frozen twin critic at the final imagined observation |
+
+The two refinement arms schedule opportunities at 1M then every 500k real
+training transitions. Both allow 64 actor-only updates per opportunity and
+reuse the native policy optimizer. The imagined arm fits a small residual
+model on real executed commands and adjacent same-lane replay windows. The
+model predicts the 51 observable fields, including force, and maintains the
+previous executed action and fixed factor fields explicitly. A terminal or
+reset successor cannot train dynamics, and time limits cannot label physical
+failures. Sparse rewards use the task's living cost and bounded success bonus.
+Imagined data stays outside both online and successful-reference replay.
+
+The last 32 collection lanes are held out of model fitting. At each model
+opportunity, held-out state and force errors must beat persistence, the
+outcome Brier score must beat a constant-prior prediction, and at least 16
+sampled success events must be present. Physical failure coverage is logged.
+The real-simulator sensitivity check compares the model's one-step action
+derivative with a central difference of normalized simulator observations
+on live held-out lanes. At least eight probes must stay nonterminal and the
+cosine must reach 0.2. Real DRLR uses all collection lanes and its own RNG.
+Qualification probes use extra
+physical steps, which are counted separately from the training budget.
+
+An unqualified model skips the extra actor block. Report the actual number
+of completed and qualified blocks, additional optimizer updates, imagined
+steps, probe transitions and stage-to-gate elapsed time. The native wall clock
+includes fitting, probe and refinement time, compilation, physical collection
+and evaluation. An imagined arm that reaches acceptance without a qualified
+actor block provides no timing evidence for SuperMimic. The `q_only` arm
+measures whether the added actor optimization itself accounts for the benefit.
+Real simulator collection remains part of every arm. This trial can establish
+whether the analytic gradients help a DLO learner reach the gate sooner.
+
+A CPU preflight fit the four-step model on the saved 1M-row rolling replay of
+categorical seed 6. The final model initializes state predictions at
+persistence. After one 256-update block it improved held-out force RMSE
+(1.244 versus 1.309). State RMSE (0.332 versus 0.318) and outcome Brier score
+(0.00679 versus 0.00661 for the class prior) remained above their baselines.
+After four blocks, force RMSE was 1.250, state RMSE was 0.317, and the outcome
+Brier score was 0.00656. The same 8,192 held-out windows contained 108 sampled
+success events and zero physical failures. The four-block preflight narrowly
+met the prediction criteria. Action sensitivity on live states remains a
+separate check before analytic actor updates.
+
+A separate CPU checkpoint rehearsal ran both refinement objectives on the
+native categorical actor, twin critic and archived replay. Two optimizer
+updates in each arm produced finite, nonzero actor parameter changes and
+preserved the critic. The CUDA smoke checks the complete live path.
+
+Preview and run from the test lab root. The launcher exports an isolated
+source snapshot and defaults to dry-run. Use a free CUDA device for the
+performance comparison. The smoke exercises fitting, a simulator derivative
+check and actor updates even when the candidate fails qualification. Its
+results apply to execution only.
+
+```bash
+uv run --no-sync python -m tools.run_dlo_supermimic --trainer-root ../dlo-insertion-lab --smoke
+uv run --no-sync python -m tools.run_dlo_supermimic --trainer-root ../dlo-insertion-lab --smoke --run
+uv run --no-sync python -m tools.run_dlo_supermimic --trainer-root ../dlo-insertion-lab --run
+uv run --no-sync tensorboard --logdir runs/nominal-dlo-supermimic --port 6006
+```
+
+Stage and launcher elapsed times go to `sweep_results.json` under
+`runs/nominal-dlo-supermimic/`. The `paired_results.json` report lists time
+deltas only when both arms passed and the candidate used qualified
+imagination. TensorBoard logs separate block timings for fitting, holdout,
+simulator probes and actor refinement. Use `--seed 76` for one complete paired
+seed and `--output` for a fresh run directory. The original replay and
+GPU-memory results remain in the verification record.
+[DLO verification record](../research-papers/dlo-gpu-capacity/verification.md)
+
+The paired nominal DLO pilot completed on 20 December 2026. All six runs
+passed the independent gate. The critic-only arm used the same transition
+count on seed 76 and one more screening interval on seed 77. The imagined
+configuration passed one screening interval earlier on both seeds, but
+none of its eight probed blocks cleared the 0.20 sensitivity threshold.
+It performed zero imagined actor updates, leaving the effect of those
+updates unmeasured.
+[Audited results](../research-papers/dlo-gpu-capacity/verification.md#completed-paired-results) ·
+[Paper and plots](../research-papers/dlo-gpu-capacity/paper.pdf)

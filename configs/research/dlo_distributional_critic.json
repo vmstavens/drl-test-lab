@@ -1,7 +1,14 @@
 {
   "native_commit": "2a2ec02424dfc9d639fe3f122a6f10447c04c609",
   "seeds": [6, 7],
-  "confirmation_seeds": [8, 9, 10, 11, 12, 13],
+  "confirmation_seeds": [
+    8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+    18, 19, 20, 21, 22, 23, 24, 25, 26, 27
+  ],
+  "confirmation_reference": {
+    "checkpoint_sha256": "de53aa31c59c34befd6fac54c12f89818831cf946542f47396e86decfb063005",
+    "replay_sha256": "2a8fe8bb9831fc3fa35717fcb48ee39ed7d4ff2e5c770d6c1299dd5b382b4e1e"
+  },
   "num_envs": 256,
   "batch_size": 512,
   "transition_cap": 100000000,

@@ -24,6 +24,7 @@ from tools.run_drlr_baseline import check_output_location, path_override
 
 PROFILE = ROOT / "configs/research/dlo_supersample.json"
 PATCH = ROOT / "configs/research/native_dlo_supersample.patch"
+RANDOM_PATCH = ROOT / "configs/research/native_dlo_random_admission.patch"
 MODULES = (
     "learning/reinforcement/dlo_replay_admission.py",
     "learning/reinforcement/supersample.py",
@@ -33,6 +34,7 @@ MODULES = (
 OUTPUT = Path("runs/nominal-dlo-categorical-supersample-100m")
 FLOW = Path("runs/nominal-dlo-supersample-flow/flow.npz")
 ARMS = ("fifo", "expert_similarity")
+RATE_MATCHED_ARMS = (*ARMS, "random_half")
 
 
 def fit_dlo_flow(reference, output, settings):
@@ -58,15 +60,23 @@ def fit_dlo_flow(reference, output, settings):
 
 
 def build_comparison(
-    trainer_root, reference, flow, output, *, smoke=False, arm_mode=None
+    trainer_root,
+    reference,
+    flow,
+    output,
+    *,
+    smoke=False,
+    arm_mode=None,
+    rate_matched=False,
 ):
     from learning.sweeps.dlo_supersample import reference_identity
     from learning.sweeps.supersample import inspect_reference_flow
 
     profile = read_json(PROFILE)
-    if arm_mode is not None and arm_mode not in ARMS:
+    modes = RATE_MATCHED_ARMS if rate_matched else ARMS
+    if arm_mode is not None and arm_mode not in modes:
         raise ValueError(f"Unknown replay admission arm: {arm_mode}")
-    selected_modes = ARMS if arm_mode is None else (arm_mode,)
+    selected_modes = modes if arm_mode is None else (arm_mode,)
     cap, interval = comparison_budget(profile, smoke)
     width = profile["num_envs"]
     count = profile["admitted_per_vector_step"]
@@ -79,9 +89,15 @@ def build_comparison(
     if metadata["settings"] != profile["flow"]:
         raise ValueError("Flow fitting settings differ from the DLO sweep profile")
     arms = []
-    seeds = profile["seeds"][:1] if smoke else profile["seeds"]
+    seeds = profile["rate_matched_seeds"] if rate_matched else profile["seeds"]
+    if smoke:
+        seeds = seeds[:1]
     for pair_index, seed in enumerate(seeds):
-        modes = selected_modes[::-1] if pair_index % 2 else selected_modes
+        if rate_matched:
+            offset = pair_index % len(selected_modes)
+            modes = selected_modes[offset:] + selected_modes[:offset]
+        else:
+            modes = selected_modes[::-1] if pair_index % 2 else selected_modes
         (arm,) = build_plan(seed, [width], transition_cap=cap)
         if cap <= arm["warmup_transitions"]:
             raise ValueError("The transition cap must extend past critic warmup")
@@ -113,14 +129,15 @@ def build_comparison(
                         f"+{RL}.dlo_flow.count={count}",
                     ]
                 )
+            elif mode == "random_half":
+                command.append(f"+{RL}.dlo_random_admission_count={count}")
             arms.append(
                 {
                     **arm,
                     "mode": mode,
                     "critic_head": profile["critic_head"],
-                    "admitted_per_vector_step": count
-                    if mode == "expert_similarity"
-                    else width,
+                    "admitted_per_vector_step": width if mode == "fifo" else count,
+                    "rate_matched": rate_matched,
                     "directory": str(directory),
                     "command": command,
                 }
@@ -138,6 +155,7 @@ def build_comparison(
         "critic_patch_sha256": digest(CRITIC_PATCH),
         "critic_sha256": digest(CRITIC),
         "patch_sha256": digest(PATCH),
+        **({"random_patch_sha256": digest(RANDOM_PATCH)} if rate_matched else {}),
         "module_hashes": {name: digest(ROOT / name) for name in MODULES},
         "arms": arms,
     }
@@ -148,6 +166,12 @@ def prepare_native_trainer(plan, destination):
     subprocess.run(
         ["git", "apply", "--whitespace=error", str(PATCH)], cwd=destination, check=True
     )
+    if "random_patch_sha256" in plan:
+        subprocess.run(
+            ["git", "apply", "--whitespace=error", str(RANDOM_PATCH)],
+            cwd=destination,
+            check=True,
+        )
     for name in MODULES:
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -167,7 +191,11 @@ def collect_admission_result(
         expected = result["trained_transitions"] - arm["warmup_transitions"]
         target = expected // arm["num_envs"] * arm["admitted_per_vector_step"]
         admitted = counts["admitted"]
-        require_target = smoke or arm["mode"] == "fifo"
+        require_target = (
+            smoke
+            or arm.get("rate_matched", False)
+            or arm["mode"] in {"fifo", "random_half"}
+        )
         if (
             counts["considered"] != expected
             or not 0 < admitted <= target
@@ -194,9 +222,16 @@ def main(argv=None):
     )
     parser.add_argument("--flow", type=Path, default=FLOW)
     parser.add_argument("--output", type=Path, help="Fresh sweep output directory")
-    parser.add_argument("--arm", choices=ARMS, help="Run only the selected arm")
     parser.add_argument(
-        "--smoke", action="store_true", help="Run only the short seed-6 pair"
+        "--rate-matched",
+        action="store_true",
+        help="Include a uniform half-rate control",
+    )
+    parser.add_argument(
+        "--arm", choices=RATE_MATCHED_ARMS, help="Run only the selected arm"
+    )
+    parser.add_argument(
+        "--smoke", action="store_true", help="Run only the short first-seed comparison"
     )
     action = parser.add_mutually_exclusive_group()
     action.add_argument(
@@ -208,7 +243,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     reference = args.reference.expanduser().resolve()
     flow = args.flow.expanduser().resolve()
-    default_output = OUTPUT.with_name(f"{OUTPUT.name}-smoke") if args.smoke else OUTPUT
+    suffix = "-rate-matched" if args.rate_matched else ""
+    suffix += "-smoke" if args.smoke else ""
+    default_output = OUTPUT.with_name(OUTPUT.name + suffix)
     output = (args.output or default_output).expanduser().resolve()
     try:
         if args.fit_flow:
@@ -229,6 +266,7 @@ def main(argv=None):
             output,
             smoke=args.smoke,
             arm_mode=args.arm,
+            rate_matched=args.rate_matched,
         )
         if not args.run:
             print(json.dumps(plan, indent=2))

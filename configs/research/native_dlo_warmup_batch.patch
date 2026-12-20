@@ -1,0 +1,145 @@
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -1873,6 +1873,7 @@
+         ),
+         "warmup_vector_steps": trainer.warmup_vector_steps,
+         "warmup_transitions": trainer.warmup_budget.transitions,
++        "warmup_batch_size": trainer.warmup_batch_size,
+         "warmup_budget": trainer.warmup_budget.to_dict(),
+         "learn_during_warmup": trainer.learn_during_warmup,
+         "train_actor_during_warmup": trainer.train_actor_during_warmup,
+@@ -2449,6 +2450,27 @@
+             else 0
+         )
+         self.online_batch_size = batch_size - self.reference_batch_size
++        self.warmup_batch_size = int(self.rl.get("warmup_batch_size", batch_size))
++        if self.warmup_batch_size < 1:
++            raise ValueError("warmup_batch_size must be positive")
++        if self.warmup_batch_size != batch_size and not (
++            self.fused_train_chunk
++            and not self.decoupled_teacher_inference
++            and self.update_schedule is None
++        ):
++            raise ValueError("Separate warmup minibatches require fused training")
++        self.warmup_reference_batch_size = (
++            int(round(self.warmup_batch_size * self.reference_replay_fraction))
++            if self.persistent_reference_replay
++            else 0
++        )
++        self.warmup_online_batch_size = (
++            self.warmup_batch_size - self.warmup_reference_batch_size
++        )
++        if self.persistent_reference_replay and min(
++            self.warmup_online_batch_size, self.warmup_reference_batch_size
++        ) < 1:
++            raise ValueError("Warmup needs non-empty online and reference batches")
+         if self.persistent_reference_replay and (
+             self.reference_batch_size < 1 or self.online_batch_size < 1
+         ):
+@@ -2632,6 +2654,11 @@
+         self.q_optimizer = optax.adam(float(self.rl["critic_learning_rate"]))
+         self.alpha_optimizer = optax.adam(float(self.rl["entropy_learning_rate"]))
+         self.replay = self._make_replay()
++        self.warmup_replay = (
++            self.replay
++            if self.warmup_online_batch_size == self.online_batch_size
++            else self._make_replay(sample_batch_size=self.warmup_online_batch_size)
++        )
+         load_expert_dataset = bool(self.rl.get("load_expert_dataset", True))
+         if not load_expert_dataset and not self.exact_candidate_selection:
+             raise ValueError(
+@@ -2822,7 +2849,7 @@
+             parametric_action_distribution=actor_networks.parametric_action_distribution,
+         )
+ 
+-    def _make_replay(self):
++    def _make_replay(self, *, sample_batch_size=None):
+         dummy_observation = jnp.zeros((self.obs_size,), dtype=jnp.float32)
+         dummy = types.Transition(
+             observation=dummy_observation,
+@@ -2857,8 +2884,10 @@
+         return replay_type(
+             max_replay_size=int(self.rl["memory_size"]),
+             dummy_data_sample=dummy,
+-            sample_batch_size=getattr(
+-                self, "online_batch_size", int(self.rl["batch_size"])
++            sample_batch_size=(
++                getattr(self, "online_batch_size", int(self.rl["batch_size"]))
++                if sample_batch_size is None
++                else sample_batch_size
+             ),
+             **kwargs,
+         )
+@@ -4489,10 +4518,14 @@
+         teacher_action_override=None,
+     ):
+         if batch_override is None:
+-            replay_state, batch = self.replay.sample_internal(state.replay_state)
++            replay_state, batch = self.warmup_replay.sample_internal(
++                state.replay_state
++            )
+             if self.warmup_mix_reference_replay:
+                 batch = self._mix_reference_batch(
+-                    batch, jax.random.fold_in(state.rng, 1702)
++                    batch,
++                    jax.random.fold_in(state.rng, 1702),
++                    reference_batch_size=self.warmup_reference_batch_size,
+                 )
+         else:
+             replay_state, batch = state.replay_state, batch_override
+@@ -4657,7 +4690,14 @@
+         )
+         action_std = self._action_std(diagnostic_logits)
+         bc_loss = jnp.mean(jnp.square(diagnostic_actor_action - batch.action))
+-        replay_metrics = self._replay_reward_metrics(batch)
++        replay_metrics = self._replay_reward_metrics(
++            batch,
++            online_count=(
++                self.warmup_online_batch_size
++                if self.warmup_mix_reference_replay
++                else batch.reward.shape[0]
++            ),
++        )
+         next_state = state.replace(
+             policy_params=policy_params,
+             q_params=q_params,
+@@ -5345,13 +5385,17 @@
+             self.expert["next_observations"][indices],
+         )
+ 
+-    def _mix_reference_batch(self, online_batch, key):
++    def _mix_reference_batch(self, online_batch, key, *, reference_batch_size=None):
+         """Append a fixed-size sample from immutable successful demonstrations."""
+         if not getattr(self, "persistent_reference_replay", False):
+             return online_batch
+         indices = jax.random.randint(
+             key,
+-            (self.reference_batch_size,),
++            (
++                self.reference_batch_size
++                if reference_batch_size is None
++                else reference_batch_size,
++            ),
+             0,
+             self.reference.observation.shape[0],
+         )
+@@ -5362,12 +5406,14 @@
+             reference_batch,
+         )
+ 
+-    def _replay_reward_metrics(self, batch):
++    def _replay_reward_metrics(self, batch, *, online_count=None):
+         """Return source-separated reward diagnostics for one mixed batch."""
+-        persistent = getattr(self, "persistent_reference_replay", False)
+-        online_count = (
+-            int(self.online_batch_size) if persistent else int(batch.reward.shape[0])
+-        )
++        if online_count is None:
++            online_count = (
++                int(self.online_batch_size)
++                if getattr(self, "persistent_reference_replay", False)
++                else int(batch.reward.shape[0])
++            )
+         online_rewards = batch.reward[:online_count]
+         reference_rewards = batch.reward[online_count:]
+         online_positive = jnp.sum(online_rewards > 0.0).astype(jnp.float32)
