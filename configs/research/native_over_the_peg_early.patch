@@ -1,0 +1,143 @@
+diff --git a/envs/routing_workcell/compiled_peg.py b/envs/routing_workcell/compiled_peg.py
+index e822917..7d2acbf 100644
+--- a/envs/routing_workcell/compiled_peg.py
++++ b/envs/routing_workcell/compiled_peg.py
+@@ -34,6 +34,7 @@ from learning.reinforcement.peg_rma import factors
+ class CompiledPeg:
+     """Frozen family bank; identical topology, physical parameters remain per case."""
+ 
++    terminate_on_grasp_loss = False
+     observation_size = 107
+     action_size = 7
+ 
+@@ -766,6 +767,7 @@ class CompiledPeg:
+         done = (
+             (info["guard"] != 0)
+             | ~valid
++            | (self.terminate_on_grasp_loss & lost)
+             | (info["step"] >= self.max_steps)
+             | (open_steps >= self.execution.samples(2.55))
+         )
+diff --git a/learning/experiments/compiled_peg_runtime.py b/learning/experiments/compiled_peg_runtime.py
+index a0ca63b..bb5032a 100644
+--- a/learning/experiments/compiled_peg_runtime.py
++++ b/learning/experiments/compiled_peg_runtime.py
+@@ -82,6 +82,31 @@ SOURCE_FILES = (
+ )
+ 
+ 
++def release_graphs():
++    # MJX registers its own FFI callbacks, separate from the installed Warp cache.
++    from mujoco.mjx.third_party.warp._src.jax import ffi
++
++    ffi.clear_jax_callable_graph_cache()
++
++
++def configure_rollout(config, env, engine):
++    # The preparation seed identifies frozen cases. Only the learner seed varies.
++    study = config.get("nominal_experiment")
++    if study is None:
++        return
++    if env.num_envs != 512 or config["phase"] not in ("qualify", "phase1"):
++        raise ValueError("Nominal pilot requires the 512-world training environment")
++    cap = study["cap"]
++    if not config["drlr"]["minimum_transitions"] <= cap <= config["drlr"]["transitions"]:
++        raise ValueError("Pilot budget outside the nominal range")
++    if type(study["loss_exit"]) is not bool:
++        raise ValueError("Invalid grasp-loss rule")
++    env.terminate_on_grasp_loss = study["loss_exit"]
++    engine["seed"] = study["learner_seed"]
++    engine["rl"]["budget"] = dict(value=cap, unit="transitions")
++    engine["task"]["env"]["terminate_on_grasp_loss"] = study["loss_exit"]
++
++
+ def crossed_boundary(before, after, interval):
+     """Vector batches can cross a transition boundary without landing on it."""
+     return before // interval < after // interval
+@@ -174,10 +199,14 @@ class Phase1Selection:
+         )
+ 
+     def evaluate(self, state, step, checkpoint):
++        if self.config.get("nominal_experiment"):
++            release_graphs()
+         rows = self.screen(
+             (state.normalizer_state, state.policy_params),
+             self.stage_root / f"selection_{step:09d}",
+         )
++        if self.config.get("nominal_experiment"):
++            release_graphs()
+         self.logger.evaluation(step, rows, prefix="Progress evaluation")
+         physical = sum(
+             r["failure_category"]
+@@ -664,6 +693,7 @@ def train(config, root):
+         training_cfg = learner_config(config)
+         env = environment(training_cfg, families["rl-train"])
+         cfg = engine_config(training_cfg, stage_index=stage["index"], parent=parent)
++        configure_rollout(config, env, cfg)
+         t = PegCompiledTrainer(cfg, env, dp, reference)
+         state = t.initialize()
+         training = stage_root / "training"
+@@ -682,7 +712,8 @@ def train(config, root):
+             logging_saved = record.get("logging_state")
+             if any(sha256(c["checkpoint"]) != c["sha256"] for c in choices):
+                 raise ValueError("Recovered selected checkpoint changed")
+-        total = (config["drlr"]["transitions"] + t.num_envs - 1) // t.num_envs
++        budget = cfg["rl"]["budget"]["value"]
++        total = (budget + t.num_envs - 1) // t.num_envs
+         warmup = t.warmup_vector_steps
+         # Execution-only cap: retain the recovery schema and fixed telemetry
+         # buffer capacity while synchronizing and checking memory more often.
+@@ -788,6 +819,11 @@ def train(config, root):
+                             // t.num_envs,
+                         ),
+                     )
++                if config.get("nominal_experiment") and (
++                    before // 32 != (before - chunk) // 32
++                    or before in (8, 16, warmup, warmup + 8, warmup + 16)
++                ):
++                    release_graphs()
+                 started = time.perf_counter()
+                 state, metrics, episode_events = t.telemetry_chunk(
+                     state, count, warmup=before < warmup
+@@ -838,6 +874,14 @@ def train(config, root):
+         # Older recoveries marked a checkpoint eligible based only on step.
+         # Do not open the held-out final tests for those unscreened choices.
+         candidates = screened_choices(choices)
++        if config.get("nominal_experiment"):
++            release_graphs()
++            if not candidates and int(state.vector_step) == total:
++                durable_json(root / "status.json", dict(
++                    status="budget_exhausted", accepted=False,
++                    transitions=int(state.vector_step) * t.num_envs,
++                ))
++                return
+         if not candidates:
+             raise RuntimeError("No independently selected eligible actor")
+         best = min(
+diff --git a/learning/experiments/fast_peg_qualification.py b/learning/experiments/fast_peg_qualification.py
+index 5e72e8b..99662ae 100644
+--- a/learning/experiments/fast_peg_qualification.py
++++ b/learning/experiments/fast_peg_qualification.py
+@@ -193,6 +193,13 @@ def qualification(config, root):
+         if not all(result["checks"].values()):
+             raise RuntimeError("Fast peg physical/actor qualification failed")
+         cfg = engine_config(config)
++        if config.get("nominal_experiment"):
++            from learning.experiments.compiled_peg_runtime import (
++                configure_rollout, release_graphs,
++            )
++            release_graphs()
++            configure_rollout(config, env, cfg)
++            result["nominal_experiment"] = config["nominal_experiment"]
+         cfg["rl"]["warmup_vector_steps"] = 1
+         cfg["rl"]["warmup"] = dict(value=env.num_envs, unit="transitions")
+         trainer = PegCompiledTrainer(cfg, env, dp, reference)
+@@ -206,6 +213,8 @@ def qualification(config, root):
+             "warmup_gradient_steps", cfg["rl"]["gradient_steps"]
+         ):
+             raise RuntimeError("Critic warmup update schedule changed")
++        if config.get("nominal_experiment"):
++            release_graphs()
+         samples = []
+         for _ in range(3):
+             start = time.perf_counter()

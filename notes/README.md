@@ -17,6 +17,15 @@ The [nominal DLO critic confirmation sweep](../docs/dlo-env-sweep.md#confirmatio
 uses 20 fresh paired seeds with the original pilot checkpoint and replay.
 It measures transitions to the independent learner-only gate.
 
+[Over-the-Peg](../docs/over-the-peg.md) is a separate nominal DLO routing
+benchmark using the transferred categorical DRLR recipe and a frozen 100 Hz
+diffusion-policy teacher. It has its own simulator qualification and
+learner-only success gates.
+The [flow-admission comparison](../docs/research-papers/over-the-peg-flow/README.md)
+runs the frozen flow before a matched-rate uniform control on the same seed.
+The separate [nominal pilot](../docs/over-the-peg-experiments.md#nominal-sweep-with-early-grasp-loss-termination)
+uses three learner seeds and training-only termination after confirmed grasp loss.
+
 The local SuperMimic PDF is the source for this implementation's method notes,
 including section 3 and appendices A–D. Preserve original attribution and any
 applicable distribution terms for papers.
@@ -44,3 +53,16 @@ The circular replay comparison tests the same uniform FIFO draws with
 different storage. Circular replay used roughly 2 GiB less GPU memory and
 passed the independent gate on both pilot seeds. Stage-to-gate time fell on
 one seed and rose on the other. [Paired pilot](../docs/research-papers/dlo-gpu-capacity/verification.md#paired-training-to-the-independent-gate)
+
+The [nominal peg speed experiments](../docs/over-the-peg-experiments.md#short-supervised-experiment)
+compare supervised imitation of successful DP requests, a fitted grasp and
+release controller, and wider online DRLR batches. They use separate run
+directories and retain the independent simulator gates. The canonical
+WorkbenchReach recipe is unchanged.
+
+## Cooperative multi-agent manipulation
+
+[U-clip](../docs/research-papers/multi-agent-uclip/README.md) is the first
+case study. A native press-order pilot measures coordination sensitivity.
+Joint PPO and role-conditioned MAPPO are proposed learning arms. A scripted
+teacher outcome cannot qualify either learner.

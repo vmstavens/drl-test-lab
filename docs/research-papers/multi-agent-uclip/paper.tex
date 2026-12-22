@@ -1,0 +1,110 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,graphicx,cite,url,flushend}
+\title{Does Splitting Control Between Two Grippers Improve Cable Seating in a U-Clip?}
+\author{\IEEEauthorblockN{DRL Test Lab}}
+\begin{document}
+\maketitle
+\begin{abstract}
+Incomplete cable seating caused 20 of 21 failures in a historical bimanual manipulation study. Simultaneous scripted pressing succeeded on 20/24 matched cases, ahead of both sequential orders. We examine release geometry and propose a paired comparison between one joint policy and two role-conditioned actors with a centralized value function. The scripted probe measures sensitivity to coordination. Learned multi-agent performance remains an open question.
+\end{abstract}
+
+\section{The Manipulation Problem}
+One tool supports each side of a cable segment. Pressing changes the cable shape, loading at both jaws and contact with two hinged arms of the clip. Even at the intended tool height the cable can rest on the lip. We ask whether splitting the action between two learners improves the decision to press, correct or release when both receive the same sensor data.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=.98\textwidth]{press-order}
+\caption{Physical teacher outcomes. Each column represents one matched reset family. Ordering refers to the first gripper lowered, with both jaws still holding. A guard or warning takes precedence over incomplete seating. Totals at right count successful scripted trajectories.}
+\label{fig:order}
+\end{figure*}
+
+\subsection{Historical evidence}
+The firm-progress study \cite{local} used 100 successful fitting demonstrations and 12 validation demonstrations. It selected a diffusion policy (DP) on 20 other cases. The policy completed 88/100 and 91/100 on disjoint tests. Both grasps and lift were achieved on every trial. Twenty trials missed seating and one lost a grasp. The report recorded zero physics failures or intergripper contacts. The overload supervisor intervened in 33 trials. Both panels missed the 95/100 target. These results come from one historical policy. Its weights and datasets are absent from the handoff.
+
+\subsection{What the simulator observes}
+The shared 129-vector contains 48 cable coordinates, 36 gripper features, 12 filtered wrist-wrench values and 33 progress features. The latter encode stage, elapsed time, grasp dwell and relative positions. Holding state and sampled cable shape come from simulation. Neither hinge angles nor the final seating predicate are direct actor inputs. During pressing, the observer tracks tool height and elapsed dwell. The native oracle instead checks the cable crossing and both hinges. A fixed dwell can therefore expire while the cable is still on the lip.
+
+Both grippers issue three translation components, three axis-angle increments and one jaw command every 50\,ms. Each motion norm is capped independently at 5\,mm and 0.025\,rad per gripper. Physics advances every 0.5\,ms and the controller every 2\,ms. The historical DP executed four commands between plans. Its force supervisor can hold motion targets while jaw control continues. A motion pause does not guarantee a delayed release.
+
+\subsection{What counts as success}
+The fixture-frame cable crossing at $y=0$ nearest the clip centre must fit inside the available half-width including cable radius and 0.3\,mm tolerance. Its height must be within 1\,mm of the seat target and both hinge angles must have magnitude below $2^\circ$. The evaluator also requires acquisition by both grippers, a lift greater than 25\,mm while jointly held, controlled release, open jaws above 40\,mm, unloaded fingers below 0.05\,N, and maximum final link speed below 20\,mm/s. The historical evaluation requires 70 further policy intervals after both commands open and allows 500 steps. Physics errors and intergripper contact invalidate success. The model contains grippers and a cable. Full-arm clearance and real-world robustness are outside this evidence.
+
+\section{Related Work and Transfer}
+\subsection{Evidence closest to the mechanism}
+Luo et al. \cite{luo} study cable routing through clips and explicitly address recovery after an imperfect low-level action. For one clip, a useful transfer is to collect corrective presses from near misses and test whether a joint controller can recover. Zhu et al. \cite{wire} include clip routing and channel seating in WireCraft and distinguish privileged-state and image-based policies. These studies motivate a separate observation ablation. Giving hinge state only to multi-agent learners would confound that comparison.
+
+Chen et al. \cite{bidex} compare joint and multi-agent learning on bimanual manipulation tasks. They report gains from cooperation on some tasks requiring coordinated hands. Their dexterous hands and object dynamics differ from a slender cable under opposing grasps. Their study supports testing the decomposition. It does not predict the sign or size of the effect here.
+
+\subsection{Centralized training with two action policies}
+Lowe et al. \cite{maddpg} condition training critics on other agents' actions, making partner behavior explicit. For this task a joint action-value function can distinguish a unilateral drop from a coordinated descent. A centralized state-value function offers a simpler starting point. Yu et al. \cite{mappo} establish multi-agent proximal policy optimization (MAPPO) as a competitive cooperative baseline and demonstrate sensitivity to implementation choices. Their benchmarks do not test physical clip contacts. Our first experiment pairs MAPPO with joint PPO so that demonstration initialization, the value model and rollout cost can be held fixed.
+
+Kuba et al. \cite{happo} derive sequential policy updates for heterogeneous agents. HAPPO permits independent parameters and would let one actor learn stabilization while the other adapts its press. Update order during training is distinct from physical action order. Both tools still act on the same clock. A useful test is whether the benefit survives randomized update order and equal model capacity.
+
+\subsection{Replay, hybrid control and credit assignment}
+Liu et al. \cite{hasac} evaluate heterogeneous-agent soft actor-critic (HASAC) on continuous control and bimanual benchmarks. Replay could reuse rare corrective contacts when native simulation is expensive. Hua et al. \cite{hybrid} examine entropy-regularized multi-agent learning with mixed actions in a particle environment. Here a discrete jaw and continuous motion require separate likelihoods. An off-policy study should store synchronized joint transitions and account for action projection. Reusing the peg critic or treating both jaw decisions as unconstrained continuous velocities would change the experiment.
+
+Foerster et al. \cite{coma} attribute credit by varying one action while fixing its partner. A tractable diagnostic is to compare the four open/close combinations at a recorded pre-release state while holding motion requests fixed. The same marginalization over two continuous six-dimensional motions is expensive. Replay such interventions from a common simulator state, including contact memory and sensor delays, before relying on learned counterfactual values.
+
+\section{Paired Pressing Experiment}
+We ran the native firm-contact teacher on 24 new reset families generated with seed 17031. We held the family, sensor model, contact settings, $-20$\,mm alignment offset and release procedure fixed within each triple. In the first condition both tools descend together. In the other two, one descends to its target while its partner stays high. The teacher waits six policy intervals, then lowers the second tool. All three use a 0.6\,mm maximum press increment, a target 5\,mm below the seat site, ten dwell intervals and a joint opening command. No case is selected by prior teacher success.
+
+We use the collection verifier, including its retention, jaw, contact and final velocity checks. This measures a scripted strategy. The learner evaluation uses its own release clock and horizon. Sequential pressing also changes path length and the duration of asymmetric loading, so this intervention cannot identify a pure effect of time delay.
+
+Simultaneous descent succeeded on 20/24 cases, A-first on 16/24 and B-first on 11/24 (Fig.~\ref{fig:order}). Relative to simultaneous descent, neither sequential strategy rescued a miss. They lost four and nine successes, respectively. All 72 attempts acquired and lifted. B-first triggered eight physics guards and one physics warning. There were no such events in the other two groups. Median recorded lengths were 226, 289 and 283.5 controls, respectively, including interrupted attempts.
+
+We reconstructed the cable crossing and hinges from each saved native model and joint configuration immediately before simultaneous opening. Final geometry agreed with the recorded checks. In all 20 successes, the crossing was still above its final seat, at heights of 23.8--34.5\,mm in the fixture frame. All four misses were higher, at 47.1--47.5\,mm. Sixteen successful trials already had closed hinges. All four misses ended with closed hinges despite failing seating.
+
+Requiring final seating before release would have blocked all 20 successes. Hinge closure alone would also be an unreliable terminal signal. Our first diagnostic is to predict post-release seating from the observed cable shape, loading and recent motion. The apparent height separation uses simulator geometry and just four misses. Test it on fresh development cases before choosing any threshold or adding observations. The physical result favors a synchronized starting policy with the ability to correct both sides together.
+
+\section{Which Method Should Run First?}
+Table~\ref{tab:rank} ranks experiments by relevance, cost and ability to isolate a mechanism.
+
+\begin{table*}[t]
+\centering
+\caption{Priority for U-clip. Each follow-up requires a distinct observation on development cases.}
+\label{tab:rank}
+\footnotesize\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{p{.18\textwidth}p{.34\textwidth}p{.39\textwidth}}
+\hline
+\textbf{Method} & \textbf{Potential benefit} & \textbf{Decision rule and main risk} \\
+\hline
+1. Role-conditioned MAPPO & Share pickup and pressing skills while giving each gripper its own motion and jaw distribution. A team value estimates joint progress. & Compare with joint PPO first. Independent samples can increase release skew. Monitor one-sided opening and lost grasps. \\
+2. HAPPO & Separate agents can specialize in support and correction when loading is asymmetric. & Test if one side repeatedly fails under sharing. First compare simultaneous updates of unshared actors to isolate the effect of sequential optimization. \\
+3. HASAC with hybrid actions & Replay may reduce the number of expensive contact trials needed to learn corrective presses. & Move up if collection dominates cost. Validate paired replay, jaw entropy and off-policy stability against a joint SAC control. \\
+4. Counterfactual jaw credit & Evaluate whether one gripper opens prematurely by fixing the partner action. & Use as a diagnostic if release timing predicts misses. Do not assign causal credit from unsupported critic queries. \\
+\hline
+\end{tabular}
+\end{table*}
+
+\subsection{First comparison}
+Recollect a versioned U-clip dataset using the pinned source. Keep every failure in the collection audit, fit from 100 verified demonstrations and validate on 12 other successes. Fit one fresh DP as a context baseline. Initialize both PPO arms by behavior cloning the same demonstration requests. Store the actor's sampled request, the executed command and the guard outcome separately. Use normalized executed commands for previous-action history and zero it on reset and termination.
+
+Count one team transition per synchronous 50\,ms step. Both arms replan every step and receive the shared observation $o_t$ and the same two-frame context. The joint actor maps it to two motion and jaw distributions. The second arm applies the same actor twice with a role identifier $i\in\{A,B\}$, using
+\[
+  \pi(u_A,u_B\mid o)=\prod_{i\in\{A,B\}}\pi_\theta(u_i\mid o,i).
+\]
+Each branch samples a continuous six-vector and a Bernoulli jaw. Compute the likelihood of the sampled request before native limits. Use a shared team advantage, central value input and fixed supervisor for both arms. No ground-truth hinge signal enters the actors. Both grippers receive joint sensing. This comparison studies action factorization with shared information. A later local-sensing ablation must also remove partner-derived progress features.
+
+Joint PPO clips the product of the two action likelihood ratios. MAPPO clips each ratio separately, then averages the two losses. An intermediate control uses the role-conditioned actor with the joint ratio. This separates weight sharing from the optimization rule. Match trainable capacity within five percent, rollout horizon, team reward, optimizer budget, normalization and entropy units. Report the achieved parameter counts and runtime.
+
+\subsection{Learning signal and diagnosis}
+Start with one terminal team reward of $+1$ for verified success, $-1$ for physics failure or intergripper contact, and zero otherwise. Bootstrap from imitation before sparse fine-tuning. If progress stalls, compare matched corrective demonstrations against reward shaping in separate experiments. Never make height alone sufficient for success. Log both grasps, lift, crossing height relative to the seat, hinge closure, jaw-opening skew, force holds, retention, invalid crops and guard codes. Keep privileged geometry in diagnostics. Estimate how often the cable is seated just before either jaw opens and how often a seated cable exits during release. This separates pressing errors from release errors.
+
+\subsection{Evaluation and inference}
+The proposed pilot uses five paired learner seeds (17--21) and up to one million team steps per arm and seed. Use common reset schedules, 20 independent selection families and three fixed checkpoints at 0.25, 0.5 and 1 million steps. Select by fewest physics and contact failures, then most successes, breaking ties in favor of the earlier checkpoint. Freeze each selection before opening two disjoint panels of 100 new families. The original task gate requires at least 95 successes on each panel and zero physics or intergripper failures. No teacher selects evaluation actions. Report supervisor interventions separately.
+
+Show paired success differences by training seed and panel, wins and losses on matched cases, the number of seeds passing both panels, and time to the selected checkpoint. Report intervals that resample seeds and shared reset families as separate units. Five seeds are a pilot. Do not treat 1000 correlated evaluations per arm as independent training replications. If the joint actor already seats reliably, retain it unless the multi-agent variant improves reliability or cost without increasing physical failures.
+
+\begin{thebibliography}{10}
+\bibitem{local} DLO Routing Lab, Physical bimanual DP, Nov. 17, 2026. Routing source \texttt{88b04fd34c7c}, \path{reports/primitive-firm-progress-2026-11-17/README.md}.
+\bibitem{luo} J. Luo et al., Multi-Stage Cable Routing through Hierarchical Imitation Learning, 2023. \url{https://arxiv.org/abs/2307.08927}
+\bibitem{wire} C. Zhu et al., WireCraft: A Simulation Benchmark for Industrial DLO Manipulation, 2026. \url{https://arxiv.org/abs/2606.18097}
+\bibitem{bidex} Y. Chen et al., Towards Human-Level Bimanual Dexterous Manipulation with Reinforcement Learning, 2022. \url{https://arxiv.org/abs/2206.08686}
+\bibitem{maddpg} R. Lowe et al., Multi-Agent Actor-Critic for Mixed Cooperative-Competitive Environments, 2017. \url{https://arxiv.org/abs/1706.02275}
+\bibitem{mappo} C. Yu et al., The Surprising Effectiveness of PPO in Cooperative, Multi-Agent Games, 2021. \url{https://arxiv.org/abs/2103.01955}
+\bibitem{happo} J. G. Kuba et al., Trust Region Policy Optimisation in Multi-Agent Reinforcement Learning, 2021. \url{https://arxiv.org/abs/2109.11251}
+\bibitem{hasac} J. Liu et al., Robust Multi-Agent Control via Maximum Entropy Heterogeneous-Agent Reinforcement Learning, 2023. \url{https://arxiv.org/abs/2306.10715}
+\bibitem{hybrid} H. Hua, K. Wu and G. Wen, Deep Multi-Agent Reinforcement Learning with Hybrid Action Spaces based on Maximum Entropy, 2022. \url{https://arxiv.org/abs/2206.05108}
+\bibitem{coma} J. Foerster et al., Counterfactual Multi-Agent Policy Gradients, 2017. \url{https://arxiv.org/abs/1705.08926}
+\end{thebibliography}
+\end{document}

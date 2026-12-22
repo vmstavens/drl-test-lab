@@ -1,0 +1,7 @@
+{
+  "learner_seeds": [171244, 171245, 171246],
+  "transition_cap": 20000000,
+  "full_screen_every": 5,
+  "worlds": 512,
+  "jax_memory_fraction": 0.28
+}

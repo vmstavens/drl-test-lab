@@ -70,3 +70,11 @@ time and produces new outputs; it does not recreate the missing historical
 checkpoint. Verify physical qualification and inspect both evaluation gates
 before using the resulting model. The isolated U-clip qualification uses the
 source's scripted-collection protocol; it is not the firm-progress policy test.
+
+## Cooperative multi-agent RL
+
+The [U-clip paper and pilot](research-papers/multi-agent-uclip/README.md)
+introduce the multi-agent experiment track. The first scripted study compares
+coordinated and sequential pressing on 24 matched resets. Its launcher runs
+only U-clip. The paper proposes a paired joint PPO and MAPPO comparison and
+ranks alternatives for asymmetric loading, sample cost and release timing.

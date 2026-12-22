@@ -1,0 +1,14 @@
+{
+  "source_branch": "experiment/otp-eval-recovery",
+  "source_commit": "88b04fd34c7c997727b6da329fab24d549040557",
+  "sha256": {
+    "otp-routing-source.bundle": "b7383d2e9b9eff258406f6d1b1ffd9968f6dc7f792d5123c76f41dc0fee78617",
+    "otp-inputs.tar.gz": "9a05a2965b588d32532cbc82fbb53d30743aede5ba8c366e941195d6d98c185f",
+    "relocate_peg_inputs.py": [
+      "ce7b0e4bfab5461dcbbddffb8935265b06611a6869431fb6430480b53e4ee1a5",
+      "659976551c77f132c78f5d60d1d343b9fde338c0793844574c91c32fe758e811"
+    ],
+    "run_peg.sh": "9af5907fea8a1afbc12c8d9f0a4d625b6edd696dbba62990c4b75800dd697011",
+    "monitor_hardware.py": "b98a45c7fbc867c8d2fd1a5fb418f01223431b257d3e5f8e920ff76d74b629cb"
+  }
+}

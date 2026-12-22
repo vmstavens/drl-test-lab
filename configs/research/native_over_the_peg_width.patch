@@ -1,0 +1,120 @@
+diff --git a/envs/routing_workcell/compiled_peg.py b/envs/routing_workcell/compiled_peg.py
+index 585ea37..e822917 100644
+--- a/envs/routing_workcell/compiled_peg.py
++++ b/envs/routing_workcell/compiled_peg.py
+@@ -54,7 +54,7 @@ class CompiledPeg:
+     ):
+         if not cases or any(c["task"] != "peg" for c in cases):
+             raise ValueError("Compiled peg requires nonempty peg families")
+-        if not 1 <= num_envs <= 128 or naconmax < 128 * num_envs or njmax < 128:
++        if not 1 <= num_envs <= 512 or naconmax < 128 * num_envs or njmax < 128:
+             raise ValueError("Invalid world count or contact/constraint capacity")
+         if solver not in ("newton", "cg"):
+             raise ValueError("Choose the explicitly qualified GPU numerical solver")
+diff --git a/learning/experiments/compiled_peg_runtime.py b/learning/experiments/compiled_peg_runtime.py
+index cf6d28e..a0ca63b 100644
+--- a/learning/experiments/compiled_peg_runtime.py
++++ b/learning/experiments/compiled_peg_runtime.py
+@@ -23,6 +23,7 @@ from learning.evaluation.compiled_peg_rollouts import (
+ )
+ from learning.experiments.compiled_peg_scheme import (
+     engine_config,
++    learner_config,
+     require_qualification,
+     scheme_identity,
+ )
+@@ -660,8 +661,9 @@ def train(config, root):
+                 sha256=sha256(parent) if parent else metadata["checkpoint_sha256"],
+             ),
+         )
+-        env = environment(config, families["rl-train"])
+-        cfg = engine_config(config, stage_index=stage["index"], parent=parent)
++        training_cfg = learner_config(config)
++        env = environment(training_cfg, families["rl-train"])
++        cfg = engine_config(training_cfg, stage_index=stage["index"], parent=parent)
+         t = PegCompiledTrainer(cfg, env, dp, reference)
+         state = t.initialize()
+         training = stage_root / "training"
+@@ -686,7 +688,7 @@ def train(config, root):
+         # buffer capacity while synchronizing and checking memory more often.
+         chunk = config["runtime"].get("training_chunk_vector_steps")
+         if chunk is None:
+-            chunk = config["compiled"]["chunk_vector_steps"]
++            chunk = training_cfg["compiled"]["chunk_vector_steps"]
+         screen = PreparedPegEvaluation(
+             environment(config, families["selection"]), actor_policy(t)
+         )
+diff --git a/learning/experiments/compiled_peg_scheme.py b/learning/experiments/compiled_peg_scheme.py
+index cae2c74..e4ca38c 100644
+--- a/learning/experiments/compiled_peg_scheme.py
++++ b/learning/experiments/compiled_peg_scheme.py
+@@ -456,6 +456,39 @@ def prepare(config, root):
+     return result
+ 
+ 
++def learner_config(config):
++    """Expand only the learner batch after validating the frozen 128-world inputs."""
++    width = config["runtime"].get("learner_worlds", config["compiled"]["num_envs"])
++    if width == config["compiled"]["num_envs"]:
++        return config
++    if (
++        type(width) is not int or width not in (256, 512)
++        or config["compiled"]["num_envs"] != 128
++        or config["phase"] not in ("qualify", "phase1")
++        or config.get("learning_recipe") != "template_v1"
++        or config["bootstrap"].get("source_mode") != "compliant_verified"
++        or config["compiled"]["gradient_steps_per_vector_step"] != 2
++        or config["drlr"]["warmup_gradient_steps"] != 1
++        or config["drlr"]["warmup_steps"] % width
++        or config["compiled"]["chunk_vector_steps"] != 64
++        or config.get("replay_admission", {}).get("count") != 64
++    ):
++        raise ValueError("Unsupported learner batch or per-transition schedule")
++    scaled = copy.deepcopy(config)
++    ratio = width // 128
++    c = scaled["compiled"]
++    c["num_envs"] = width
++    c["naconmax"] *= ratio
++    c["gradient_steps_per_vector_step"] *= ratio
++    c["chunk_vector_steps"] //= ratio
++    scaled["drlr"]["warmup_gradient_steps"] *= ratio
++    scaled["replay_admission"]["count"] *= ratio
++    chunk = scaled["runtime"].get("training_chunk_vector_steps")
++    if chunk is not None and chunk > c["chunk_vector_steps"]:
++        raise ValueError("Runtime chunk exceeds scaled telemetry capacity")
++    return scaled
++
++
+ def require_qualification(config):
+     prep = Path(config["preparation"]).resolve()
+     p = json.loads((prep / "preparation.json").read_text())
+@@ -470,7 +503,7 @@ def require_qualification(config):
+         )
+     if (
+         q.get("dp_checkpoint_sha256") != p["checkpoint_sha256"]
+-        or q.get("num_envs") != config["compiled"]["num_envs"]
++        or q.get("num_envs") != learner_config(config)["compiled"]["num_envs"]
+     ):
+         raise ValueError("Qualification DP/world contract differs")
+     required = (
+diff --git a/learning/experiments/fast_peg_qualification.py b/learning/experiments/fast_peg_qualification.py
+index fe11671..5e72e8b 100644
+--- a/learning/experiments/fast_peg_qualification.py
++++ b/learning/experiments/fast_peg_qualification.py
+@@ -17,7 +17,7 @@ from learning.evaluation.compiled_peg_rollouts import (
+     configuration_parity,
+     evaluate,
+ )
+-from learning.experiments.compiled_peg_scheme import engine_config
++from learning.experiments.compiled_peg_scheme import engine_config, learner_config
+ from learning.experiments.peg_timing import native_scheduled_probe
+ from learning.persistence import durable_json
+ from learning.reinforcement.compiled_peg_drlr import PegCompiledTrainer
+@@ -62,6 +62,7 @@ def qualification(config, root):
+         raise ValueError("Use a fresh qualification output")
+     prep, metadata, dp, records, reference = source(config)
+     cases = json.loads((prep / "frozen-cases.json").read_text())[0]["qualification"]
++    config = learner_config(config)
+     c = config["compiled"]
+     result = dict(
+         version="compiled_fast_peg_qualification_v1",

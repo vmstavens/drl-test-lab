@@ -45,7 +45,7 @@ The first DLO worker had started at the report cutoff. All four workers later co
 
 In TensorBoard, `Progress evaluation / Success rate` is the screening curve and `Evaluation / Success rate` is the independent gate. The finished sweep records `wall_seconds_to_gate` and transitions to acceptance in `sweep_results.json`.
 
-All four runs in the 100M pilot passed the independent gate. Categorical Q used 62.5% fewer transitions and 48.9% less wall time on seed 6, and 66.6% fewer transitions and 56.9% less wall time on seed 7. Six fresh paired seeds are prepared to check whether the gains repeat. [Pilot results](../dlo-env-sweep.md#completed-100m-pilot) · [Confirmation protocol](../dlo-env-sweep.md#confirmation-on-fresh-seeds)
+All four runs in the 100M pilot passed the independent gate. Categorical Q used 62.5% fewer transitions and 48.9% less wall time on seed 6, and 66.6% fewer transitions and 56.9% less wall time on seed 7. The confirmation sweep is prepared for 20 fresh paired seeds using the verified original pilot reference. [Pilot results](../dlo-env-sweep.md#completed-100m-pilot) · [Confirmation protocol](../dlo-env-sweep.md#confirmation-on-fresh-seeds)
 
 ## DLO actor architecture
 
@@ -53,8 +53,8 @@ The earlier partial comparison stopped before both seed-7 arms. A later paired
 comparison completed with a recovered DP reference and categorical Q in both
 arms. The MLP passed on seeds 6 and 7 at 25.04M and 35.05M transitions; the
 FlashSAC-style actor missed the gate at the 100M cap on both seeds and scored
-0/100 on all progress screens. The recovered reference is not established to be
-identical to the one in the original critic pilot. [Completed actor results](../dlo-env-sweep.md#completed-actor-comparison-on-the-recovered-reference)
+0/100 on all progress screens. The recovered checkpoint and replay hashes
+differ from those of the original critic pilot. [Completed actor results](../dlo-env-sweep.md#completed-actor-comparison-on-the-recovered-reference)
 
 ## Reproduce the report
 

@@ -1,0 +1,17 @@
+{
+  "seeds": [171244, 171245, 171246],
+  "epochs": 60,
+  "batch_size": 512,
+  "learning_rate": 0.0003,
+  "gripper_weight": 0.1,
+  "held_scale": 1.0,
+  "guidance": {
+    "closing_xy_scale": 0.25,
+    "blend": 0.75,
+    "gain": 0.05,
+    "speed_cap": 0.30,
+    "x_ramp_m": [0.025, 0.050],
+    "z_ramp_m": [0.030, 0.070],
+    "open_tail_steps": 240
+  }
+}

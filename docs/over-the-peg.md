@@ -14,6 +14,10 @@ still vary across devices and software versions. Do not equate equal seeds with
 bitwise-identical trajectories or treat the original GPU qualification as a
 qualification of the receiving machine.
 
+See the [local experiment guide](over-the-peg-experiments.md) for the
+CPU setup, supervised routing study, flow admission and optimized nominal
+sweep. The original machine handoff below retains its 128-world recipe.
+
 ## Task and design
 
 - **Goal:** one active robot-B gripper picks up a deformable cable on one side

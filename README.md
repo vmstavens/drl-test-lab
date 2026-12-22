@@ -180,13 +180,21 @@ thin Hydra launchers; `configs/` contains the versioned experiment recipe.
 
 ## Additional learning methods
 
+The [Over-the-Peg experiments](docs/over-the-peg-experiments.md) test nominal DLO routing
+with the transferred 100 Hz controller, frozen diffusion-policy teacher, and
+categorical DRLR recipe. The launcher installs the pinned source and inputs
+in a separate local workspace for CPU checks and qualified GPU training.
+
 The [additional methods index](notes/README.md) tracks SuperMimic, a prepared
 [DRLR critic ablation](docs/methods/drlr-critic-ablation.md), and SuperSample.
 The experiments share the baseline simulation contracts and evaluation tools.
 The separate [over-the-peg routing handoff](docs/over-the-peg.md) documents
 the task and how to fetch and qualify its pinned experiment on another machine.
 The [U-clip routing guide](docs/u-clip.md) covers the separate physical two-gripper
-task and its diffusion-policy study.
+task and its diffusion-policy study. The [multi-agent experiment track](docs/research-papers/multi-agent-uclip/README.md)
+compares scripted pressing strategies and proposes a first joint PPO versus
+MAPPO study.
+
 Another implemented track is
 [SuperMimic-style learned dynamics and analytic policy gradients](docs/methods/supermimic.md),
 including simulator/model PPO comparisons, LEAP hand benchmarks, and separate

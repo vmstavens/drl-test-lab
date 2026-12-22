@@ -13,6 +13,11 @@ def transition_features(transition, observable_dim, *, array=jp):
     return array.concatenate((obs, transition["action"], following - obs), axis=-1)
 
 
+def state_action_features(transition, observable_dim, *, array=jp):
+    obs = transition["observation"][..., :observable_dim]
+    return array.concatenate((obs, transition["action"]), axis=-1)
+
+
 class TransitionFlow(nn.Module):
     layers: int
     hidden_width: int

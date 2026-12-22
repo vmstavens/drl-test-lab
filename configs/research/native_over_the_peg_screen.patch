@@ -1,0 +1,444 @@
+diff --git a/learning/evaluation/compiled_peg_rollouts.py b/learning/evaluation/compiled_peg_rollouts.py
+index 4da1945..4edba9c 100644
+--- a/learning/evaluation/compiled_peg_rollouts.py
++++ b/learning/evaluation/compiled_peg_rollouts.py
+@@ -47,6 +47,22 @@ def cached_reference_policy():
+     return policy
+ 
+ 
++def selection_rejected(done, success, guard, count, limit):
++    """Count only terminal real cases. Zero requests an exhaustive audit."""
++    failed = done[:count] & ~success[:count]
++    guarded = done[:count] & (guard[:count] != 0)
++    return (limit > 0) & (jp.any(guarded) | (jp.sum(failed) >= limit))
++
++
++def rejection_witnesses(done, info, count, limit):
++    """Select a minimal set of complete trajectories for the native oracle."""
++    guards = np.flatnonzero(done[:count] & (info["guard"][:count] != 0))
++    failures = np.flatnonzero(done[:count] & ~info["success"][:count].astype(bool))
++    if limit <= 0 or (not len(guards) and len(failures) < limit):
++        raise RuntimeError("Incomplete rejection evidence")
++    return set(guards[:1] if len(guards) else failures[:limit])
++
++
+ def make_runner(
+     environment, policy, *, normalizer=None, history_stride=10, capture_history=True
+ ):
+@@ -72,7 +88,7 @@ def make_runner(
+         )
+         return state, keys
+ 
+-    def run(state, keys, params):
++    def run(state, keys, params, failure_limit=None):
+         b = state.obs.shape[0]
+ 
+         def zero(*shape):
+@@ -125,7 +141,16 @@ def make_runner(
+         )
+ 
+         def condition(carry):
+-            step, _, _, _, done, *_ = carry
++            step, current, _, _, done, *_ = carry
++            if failure_limit is not None:
++                rejected = selection_rejected(
++                    done,
++                    current.info["success"],
++                    current.info["guard"],
++                    len(environment.cases),
++                    failure_limit,
++                )
++                return (step < max_steps) & ~jp.all(done) & ~rejected
+             return (step < max_steps) & ~jp.all(done)
+ 
+         def advance(carry):
+@@ -289,8 +314,19 @@ def evaluate(
+     videos=False,
+     capture_history=True,
+     runner=None,
++    failure_limit=None,
+ ):
+     """Evaluate with optional crash containment for the native episode check."""
++    if failure_limit is not None and (
++        type(failure_limit) is not int
++        or not 0 <= failure_limit <= len(environment.cases) <= environment.num_envs
++        or params is None
++        or videos
++        or save_reference
++        or capture_history
++        or runner is None
++    ):
++        raise ValueError("Rejection requires one learner-only selection batch")
+     if getattr(environment, "isolate_host_validation", False):
+         from learning.evaluation.isolated_peg_finish import IsolatedPegFinish
+ 
+@@ -309,6 +345,7 @@ def evaluate(
+             capture_history=capture_history,
+             runner=runner,
+             finish_case=finish_case,
++            failure_limit=failure_limit,
+         )
+ 
+ 
+@@ -324,6 +361,7 @@ def _evaluate(
+     capture_history,
+     runner,
+     finish_case,
++    failure_limit=None,
+ ):
+     """Validate complete GPU trajectories with the existing native host oracle."""
+     output = Path(output)
+@@ -336,6 +374,7 @@ def _evaluate(
+         )
+     )
+     results = []
++    partial = False
+     rendered = set()
+     for offset in range(0, len(environment.cases), environment.num_envs):
+         ids = list(
+@@ -344,11 +383,21 @@ def _evaluate(
+         count = len(ids)
+         ids += ids[-1:] * (environment.num_envs - count)
+         state, keys = initial(ids)
+-        captured = run(state, keys, params)
++        if failure_limit is None:
++            captured = run(state, keys, params)
++        else:
++            captured = run(state, keys, params, jp.asarray(failure_limit, jp.int32))
+         jax.block_until_ready(captured)
+         final_info, lengths, buffers = host_rollout_values(captured)
++        partial = failure_limit is not None and not np.all(np.asarray(captured[4]))
++        if partial:
++            witnesses = rejection_witnesses(
++                np.asarray(captured[4]), final_info, count, failure_limit
++            )
+         padded_faults = np.flatnonzero(np.asarray(final_info["guard"])[count:]) + count
+         for slot, index in enumerate(ids[:count]):
++            if partial and slot not in witnesses:
++                continue
+             sim = environment.native[index]
+             steps = int(lengths[slot])
+             rows = []
+@@ -467,6 +516,23 @@ def _evaluate(
+                 result["failure_category"],
+                 flush=True,
+             )
++    if partial:
++        if any(row["success"] for row in results) or (
++            len(results) < failure_limit
++            and not any(row["failure_category"] == "physics_failure" for row in results)
++        ):
++            raise RuntimeError("Native checks do not prove rejection")
++        durable_json(
++            output / "rejection.json",
++            dict(
++                steps=int(captured[0]),
++                panel_size=count,
++                witnesses=results,
++                evaluation_policy="learner_only",
++                complete=False,
++            ),
++        )
++        return results
+     durable_json(output / "episodes.json", results)
+     durable_json(
+         output / "summary.json",
+diff --git a/learning/experiments/compiled_peg_runtime.py b/learning/experiments/compiled_peg_runtime.py
+index bb5032a..e807aed 100644
+--- a/learning/experiments/compiled_peg_runtime.py
++++ b/learning/experiments/compiled_peg_runtime.py
+@@ -97,7 +97,11 @@ def configure_rollout(config, env, engine):
+     if env.num_envs != 512 or config["phase"] not in ("qualify", "phase1"):
+         raise ValueError("Nominal pilot requires the 512-world training environment")
+     cap = study["cap"]
+-    if not config["drlr"]["minimum_transitions"] <= cap <= config["drlr"]["transitions"]:
++    if (
++        not config["drlr"]["minimum_transitions"]
++        <= cap
++        <= config["drlr"]["transitions"]
++    ):
+         raise ValueError("Pilot budget outside the nominal range")
+     if type(study["loss_exit"]) is not bool:
+         raise ValueError("Invalid grasp-loss rule")
+@@ -157,6 +161,25 @@ def screened_choices(choices):
+     ]
+ 
+ 
++def selection_options(config, families, step):
++    study = config.get("nominal_experiment", {})
++    period = study.get("full_screen_every")
++    if period is None:
++        return {}
++    if (
++        type(period) is not int
++        or period < 1
++        or config["phase"] != "phase1"
++        or config["learning_recipe"] != "template_v1"
++        or len(families["selection"]) != 100
++        or config["drlr"]["progress_success_fraction"] != 0.95
++    ):
++        raise ValueError("Expected the nominal 95 of 100 selection gate")
++    index = step // config["drlr"]["selection_interval"]
++    audit = index % period == 0 or step >= study["cap"]
++    return dict(failure_limit=0 if audit else 6)
++
++
+ class Phase1Selection:
+     """Checkpoint and screen one actor without changing learner semantics."""
+ 
+@@ -201,12 +224,51 @@ class Phase1Selection:
+     def evaluate(self, state, step, checkpoint):
+         if self.config.get("nominal_experiment"):
+             release_graphs()
++        options = selection_options(self.config, self.families, step)
++        started = time.perf_counter()
+         rows = self.screen(
+             (state.normalizer_state, state.policy_params),
+             self.stage_root / f"selection_{step:09d}",
++            **options,
+         )
+         if self.config.get("nominal_experiment"):
+             release_graphs()
++        if options:
++            complete = len(rows) == len(self.families["selection"])
++            if not complete and (
++                not options["failure_limit"]
++                or not rows
++                or any(r["success"] for r in rows)
++                or (
++                    len(rows) < options["failure_limit"]
++                    and not any(
++                        r["failure_category"] == "physics_failure" for r in rows
++                    )
++                )
++            ):
++                raise RuntimeError("Partial screen cannot establish rejection")
++            self.logger.scalars(
++                step,
++                {
++                    "Selection / Seconds": time.perf_counter() - started,
++                    "Selection / Early rejection": int(not complete),
++                },
++            )
++            if not complete:
++                self.choices.append(
++                    dict(
++                        sha256=sha256(checkpoint),
++                        checkpoint=str(checkpoint),
++                        step=step,
++                        early_rejection=True,
++                        witnesses=len(rows),
++                        screen_pass=False,
++                        eligible=False,
++                    )
++                )
++                durable_json(self.stage_root / "selection-history.json", self.choices)
++                self.save(state, step)
++                return False
+         self.logger.evaluation(step, rows, prefix="Progress evaluation")
+         physical = sum(
+             r["failure_category"]
+@@ -712,7 +774,11 @@ def train(config, root):
+             logging_saved = record.get("logging_state")
+             if any(sha256(c["checkpoint"]) != c["sha256"] for c in choices):
+                 raise ValueError("Recovered selected checkpoint changed")
+-        budget = cfg["rl"]["budget"]["value"]
++        budget = (
++            cfg["rl"]["budget"]["value"]
++            if config.get("nominal_experiment")
++            else config["drlr"]["transitions"]
++        )
+         total = (budget + t.num_envs - 1) // t.num_envs
+         warmup = t.warmup_vector_steps
+         # Execution-only cap: retain the recovery schema and fixed telemetry
+@@ -877,10 +943,14 @@ def train(config, root):
+         if config.get("nominal_experiment"):
+             release_graphs()
+             if not candidates and int(state.vector_step) == total:
+-                durable_json(root / "status.json", dict(
+-                    status="budget_exhausted", accepted=False,
+-                    transitions=int(state.vector_step) * t.num_envs,
+-                ))
++                durable_json(
++                    root / "status.json",
++                    dict(
++                        status="budget_exhausted",
++                        accepted=False,
++                        transitions=int(state.vector_step) * t.num_envs,
++                    ),
++                )
+                 return
+         if not candidates:
+             raise RuntimeError("No independently selected eligible actor")
+diff --git a/tests/test_otp_fast_selection.py b/tests/test_otp_fast_selection.py
+new file mode 100644
+index 0000000..1f94386
+--- /dev/null
++++ b/tests/test_otp_fast_selection.py
+@@ -0,0 +1,137 @@
++"""Rejection saves time only when a full panel can no longer qualify."""
++
++from types import SimpleNamespace
++
++import jax
++import numpy as np
++import pytest
++
++from learning.evaluation import compiled_peg_rollouts as rollouts
++from learning.experiments import compiled_peg_runtime as runtime
++
++
++def settings():
++    return dict(
++        phase="phase1",
++        learning_recipe="template_v1",
++        nominal_experiment=dict(full_screen_every=5, cap=20_000_000),
++        drlr=dict(
++            progress_success_fraction=0.95,
++            minimum_transitions=1_000_000,
++            selection_interval=1_000_000,
++        ),
++    )
++
++
++def test_device_vote_and_native_witnesses_ignore_unfinished_and_padded_lanes():
++    check = jax.jit(rollouts.selection_rejected, static_argnums=3)
++    done = np.zeros(128, bool)
++    success = np.zeros(128, bool)
++    guard = np.zeros(128, np.int32)
++    info = dict(success=success, guard=guard)
++    done[100:] = True
++    guard[100:] = 2
++    done[:5] = True
++    guard[8] = 2
++    assert not check(done, success, guard, 100, 6)
++    with pytest.raises(RuntimeError):
++        rollouts.rejection_witnesses(done, info, 100, 6)
++    done[5] = True
++    assert check(done, success, guard, 100, 6)
++    assert rollouts.rejection_witnesses(done, info, 100, 6) == set(range(6))
++    success[:6] = True
++    assert not check(done, success, guard, 100, 6)
++    done[8] = True
++    assert check(done, success, guard, 100, 6)
++    assert rollouts.rejection_witnesses(done, info, 100, 6) == {8}
++    assert not check(done, success, guard, 100, 0)
++    assert check._cache_size() == 1
++
++
++def test_audits_include_rounded_budget_and_require_original_threshold():
++    cfg = settings()
++    families = dict(selection=range(100))
++    fn = runtime.selection_options
++    assert fn(cfg, families, 1_000_448) == dict(failure_limit=6)
++    assert fn(cfg, families, 5_000_192) == dict(failure_limit=0)
++    cfg["nominal_experiment"]["cap"] = 6_000_000
++    assert fn(cfg, families, 6_000_128) == dict(failure_limit=0)
++    cfg["drlr"]["progress_success_fraction"] = 0.90
++    with pytest.raises(ValueError):
++        fn(cfg, families, 1_000_448)
++    del cfg["nominal_experiment"]
++    assert fn(cfg, families, 1_000_448) == {}
++
++
++@pytest.mark.parametrize(
++    "failures,physical,complete,passes",
++    [
++        (1, True, False, False),
++        (6, False, False, False),
++        (5, False, True, True),
++        (6, False, True, False),
++        (1, True, True, False),
++        (5, False, False, None),
++    ],
++)
++def test_only_full_panels_emit_success_rates_or_can_pass(
++    failures, physical, complete, passes, tmp_path, monkeypatch
++):
++    cfg = settings()
++    cases = [dict(fixture="peg", domain_bin=0) for _ in range(100)]
++    rows = [
++        dict(
++            case=c,
++            success=i >= failures,
++            failure_category=(
++                "success"
++                if i >= failures
++                else "physics_failure"
++                if physical
++                else "incomplete_task"
++            ),
++        )
++        for i, c in enumerate(cases)
++    ]
++    saved, evaluated, choices = [], [], []
++
++    def screen(params, output, failure_limit):
++        assert failure_limit == 6
++        return rows if complete else rows[:failures]
++
++    logger = SimpleNamespace(
++        scalars=lambda *_: None,
++        evaluation=lambda step, values, **kw: evaluated.append(len(values)),
++    )
++    selector = runtime.Phase1Selection(
++        training=None,
++        stage_root=tmp_path,
++        stage=dict(minimum_success_fraction=1),
++        config=cfg,
++        engine=None,
++        records=None,
++        families=dict(selection=cases),
++        accepted_gates=[],
++        choices=choices,
++        logger=logger,
++        screen=screen,
++    )
++    monkeypatch.setattr(runtime, "release_graphs", lambda: None)
++    monkeypatch.setattr(selector, "save", lambda state, step: saved.append(step))
++    actor = tmp_path / "actor"
++    actor.write_bytes(b"test")
++    state = SimpleNamespace(normalizer_state=0, policy_params=1)
++    step = 1_000_448
++    if passes is None:
++        with pytest.raises(RuntimeError):
++            selector.evaluate(state, step, actor)
++        assert not choices and not saved
++        return
++    assert selector.evaluate(state, step, actor) == passes
++    assert evaluated == ([100] if complete else [])
++    assert saved == [step]
++    assert bool(runtime.screened_choices(choices)) == passes
++    assert ("successes" in choices[0]) == complete
++    assert runtime.resume_selection_status(step, 512, 1_000_000, 39063, choices) == (
++        "eligible" if passes else "complete"
++    )
+diff --git a/tests/test_otp_pending_selection_recovery.py b/tests/test_otp_pending_selection_recovery.py
+index b2dd2e5..f2a34b1 100644
+--- a/tests/test_otp_pending_selection_recovery.py
++++ b/tests/test_otp_pending_selection_recovery.py
+@@ -83,17 +83,22 @@ def test_resume_before_optimizer_updates(tmp_path, monkeypatch, resume_case):
+             "checkpoint_interval": 128,
+             "minimum_transitions": 128,
+         },
+-        "compiled": {"chunk_vector_steps": 1},
++        "compiled": {"chunk_vector_steps": 1, "num_envs": 128},
+         "runtime": {},
+         "learning_recipe": "template_v1",
+         "videos": False,
+     }
+     events = []
+     state = types.SimpleNamespace(
+-        vector_step=1, gradient_updates=1, normalizer_state=None, policy_params=None
++        vector_step=1,
++        gradient_updates=1,
++        normalizer_state=None,
++        policy_params=None,
++        replay_state=None,
+     )
+ 
+     class Trainer:
++        replay = types.SimpleNamespace(size=lambda _: 0)
+         num_envs = 128
+         warmup_vector_steps = 0
+ 

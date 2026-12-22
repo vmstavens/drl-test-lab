@@ -6,7 +6,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-PAPERS = ("dlo", "reacherhard", "dlo-gpu-capacity")
+PAPERS = (
+    "dlo",
+    "reacherhard",
+    "dlo-gpu-capacity",
+    "over-the-peg-flow",
+    "multi-agent-uclip",
+)
 
 
 def main():

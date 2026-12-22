@@ -1,7 +1,8 @@
 # Research paper drafts
 
-These are **exploratory research drafts**. The DLO studies include evidence
-through 20 December 2026, and the ReacherHard cutoff is 18 December 2026.
+These are **exploratory research drafts**. The DLO insertion studies include
+evidence through 20 December 2026, the ReacherHard cutoff is 18 December 2026,
+and the routing drafts include evidence through 22 December 2026.
 They use the IEEEtran conference LaTeX class, numerical references,
 two-column layout, tables and figures. The lab name is a placeholder, not a
 verified author list or affiliation. They have not been submitted and should
@@ -14,6 +15,8 @@ not be described as IEEE publications.
 | [DLO insertion — PDF](dlo/paper.pdf) · [Browser preview](dlo/paper.html) · [LaTeX](dlo/paper.tex) | Matched scalar/categorical critics, actor architecture, replay admission and the earlier environment-count sweep. | These studies share the nominal DLO task and learner-only acceptance gate. They are separate comparisons, not one factorial experiment. |
 | [ReacherHard — PDF](reacherhard/paper.pdf) · [Browser preview](reacherhard/paper.html) · [LaTeX](reacherhard/paper.tex) | Throughput and update-rate profiles, FIFO and flow admission, mixed-precision target inference and the FlashSAC-inspired critic package. | These studies share a different benchmark and success protocol from DLO. The results should not be pooled across tasks. |
 | [DLO GPU memory and time to acceptance — PDF](dlo-gpu-capacity/paper.pdf) · [Browser preview](dlo-gpu-capacity/paper.html) · [LaTeX](dlo-gpu-capacity/paper.tex) | RTX 4090 telemetry, the archived six-seed environment sweep, fixed-checkpoint GPU probes and completed replay and actor-refinement pilots. | The [replay pilot](dlo-gpu-capacity/verification.md#paired-training-to-the-independent-gate) and [actor-refinement pilot](dlo-gpu-capacity/verification.md#completed-paired-results) measure wall time to independent learner-only acceptance. |
+| [Over-the-Peg replay admission — PDF](over-the-peg-flow/paper.pdf) · [Browser preview](over-the-peg-flow/paper.html) · [LaTeX](over-the-peg-flow/paper.tex) | Frozen state-action flow, matched uniform replay admission and their nominal routing protocol. | The [routing campaign](over-the-peg-flow/README.md) has its own fixture, 100 Hz controller and two independent final test families. |
+| [Multi-agent U-clip — PDF](multi-agent-uclip/paper.pdf) · [Browser preview](multi-agent-uclip/paper.html) · [LaTeX](multi-agent-uclip/paper.tex) | Paired scripted pressing experiment, seating diagnostics, related work and a ranked multi-agent RL protocol. | The [U-clip study](multi-agent-uclip/README.md) concerns two physical grippers. The learned comparison is planned. |
 
 The [13 December ReacherHard report](../super_sample/paper.md) remains an
 unchanged historical snapshot. Its precision analysis used eight pairs; the

@@ -1,0 +1,120 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{cite}
+\usepackage{flushend}
+\title{Reference-Likelihood Replay Admission for Over-the-Peg DLO Routing}
+\author{\IEEEauthorblockN{DRL Test Lab}}
+\begin{document}
+\maketitle
+\begin{abstract}
+We study whether a frozen density model fitted to successful routing trajectories improves replay admission in nominal Over-the-Peg manipulation. Both arms use the same categorical DRLR learner, reference teacher, frozen case families, and online admission count. The intervention changes which state--action pairs enter replay after warmup. At 18M transitions, the best checkpoint completed 31 of 100 learner-only routes and recorded four physical failures. The matched uniform arm remains pending. In a separate supervised experiment, a guided ensemble completed 199 of 200 held-out routes after fitting and evaluation in 9 min 23 s. It missed the strict final gate by one settling failure. Early grasp-loss termination reduced matched CPU rollout time by 51.5\%. Early success sometimes concealed later wrist-load failures.
+\end{abstract}
+
+\section{Task and Learning Recipe}
+A single gripper starts open on the near side of a flange. It must grasp the cable, a deformable linear object (DLO), lift and carry a section above the flange, cross to the other side, release it, and let it settle. Episodes use 0.5\,ms physics steps, a 10\,ms policy period, and a 3500-control limit. The seven action channels encode translation, rotation, and a binary gripper request. The controller applies separate norm limits of 5\,mm and 0.05\,rad per control, fixture-relative target bounds, and contact and wrench guards \cite{otp}.
+
+The two sequential arms use the nominal DRLR recipe on 128 worlds and the same frozen four-step diffusion-policy teacher \cite{chi}. Each of the twin critics models 101 return atoms on $[-15,100]$ and fits a projected Bellman target with cross-entropy \cite{bellemare}. The critic receives normalized requested actions. The observation includes executed-action history, jaw opening, and a binary holding flag at zero-based index 58. The flag requires 50\,ms of qualifying bilateral cable contact to set and 50\,ms without it to clear. Both arms share a persistent successful-reference partition, 30\% reference sampling in batches of 512, a 512,000-transition critic-only warmup, two joint updates per vector step, and a 100M real-transition cap. The arms use training seed 171244 and the same frozen case families, with the flow arm first.
+
+The teacher supplies every warmup action. In joint training, the learner takes control when both target critics give its candidate a strictly higher expected return. Evaluation uses the learner's modal action at each step.
+
+\section{Density Model and Replay Admission}
+From each of 100 successful guard-free reference episodes, we concatenate the 89 task-observable values at the current step and the seven normalized requested-action values. This makes the score independent of the environment's choice of successor observation at auto-reset. We standardize features using the fit split and a 0.001 standard-deviation floor. Splits consist of complete episodes. The flow maps the features to a standard Gaussian using four affine coupling layers with alternating masks \cite{dinh}. Each layer has two width-64 SiLU hidden layers. We minimize negative log likelihood for 30 epochs with Adam at $3\times10^{-4}$ and a minibatch of 512.
+
+Let $\ell$ be the negative log density under the fitted flow and $r(\ell)$ the left insertion rank among $N$ calibration scores sorted in ascending order. The flow assigns candidate weight
+\begin{equation}
+ w(\ell) = 0.1 + 0.9\frac{N-r(\ell)+1}{N+1}.
+\end{equation}
+Both arms admit all online rows during warmup. After warmup, they add independent standard Gumbel noise to the log weights, keep the 64 highest-scoring rows, and insert them in lane order. The control assigns unit weights. The flow scores each collected transition for replay admission, with a nonzero chance for each row. Its joint density favors familiar states as well as familiar requests. Recovery behavior rare under the successful teacher can also receive a low weight.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/learner-screens}
+\caption{Interim results from the first eighteen flow-arm learner-only screens on the same 100 frozen cases. In the routing progress panel, circles show confirmed grasps, squares show cable lifts, and triangles show above-flange crossings. Guard counts include faults assigned from padded repeats. Selection requires at least 95 successes and zero physical or validity failures.}
+\label{fig:otp-screens}
+\end{figure*}
+
+\section{Outcomes and Evidence}
+The primary outcome is acceptance on two disjoint frozen 100-case learner-only test panels. The separate 100-case selection screen repeats every 1M transitions and requires at least 95 successes with zero physical or validity failures. The nominal final gate requires 100 successes on each panel and zero physical failures. We record selection outcomes against real transitions, final panel counts, and inclusive wall time. Terminal outcomes distinguish acceptance, failed final tests, the training cap, and execution errors.
+
+\subsection{Flow fit}
+The fit, calibration and reference test splits contain 70, 15 and 15 episodes, with 40,972, 8,763 and 8,731 rows, respectively. All held-out reference scores were finite. The mean test negative log density in standardized coordinates was $-154.30$. On the fitting machine, model fitting and scoring took 10.00\,s. These are reference-density diagnostics. Learner outcomes require the independent screens and final panels.
+
+\subsection{Training comparison}
+CPU and CUDA preflights confirmed the replay admission counts. All eight GPU qualification checks passed, and the frozen teacher completed five of five guard-free routes on both GPU and native MuJoCo. The campaign uses an RTX 4090 with JAX preallocation disabled and an allocator fraction of 0.50.
+
+In production training, the first joint journal sample at 530,432 collected transitions recorded 521,216 online replay rows, 58,466 successful reference rows and 4,288 optimizer updates. These counts match full-rate admission and one update per vector step through 512,000 transitions, followed by half-rate admission and two updates per vector step.
+
+The first seven screens recorded zero completed routes. Wrist-load guards fell from 93 cases at the first screen to five at 2M, then increased to 21 at 4M. At 3M and 5M, all cases ended at stage zero with no physical or validity failures. Grasp confirmation peaked at 65 cases at 6M and fell to 22 at 7M, with 14 cases confirming a grasp at both checkpoints. Five episodes passed the cable-lift check across these screens, with no above-flange crossings.
+
+The first two completions occurred at 8M. Both cases lost their grasps before lifting at 9M. At 10M, 22 cases crossed above the flange and finished on the far side. All 22 failed the deliberate-release and release-hold checks. The 11M and 12M checkpoints recorded zero crossings. At 12M, five cases reached the tool-height lift stage and zero passed the cable-lift check. The stage measures the tool height, and the check measures the cable points. Both require a hold and a height exceeding the initial cable peak by 25\,mm.
+
+At 13M, 67 cases confirmed a grasp, 60 passed the cable-lift check, and 38 crossed above the flange. Nine completed guard-free routes with agreement between compiled and host checks. The same nine failed to confirm a grasp at 14M, when one of 100 cases confirmed a grasp and zero completed the route.
+
+At 15M, all 100 cases confirmed a grasp, 43 lifted the cable, and 42 crossed. Four cases crossed and passed the release-hold check. All four failed the controlled-release quality check. There were zero completions and 27 physical failures. The next two screens recorded one completion at 16M and two at 17M. At 18M, all 100 cases confirmed a grasp, 59 lifted the cable, 37 crossed, and 31 completed guard-free routes. Four cases triggered physical guards. No checkpoint qualified for the final panels (Fig.~\ref{fig:otp-screens}).
+
+\section{Separate Supervised Speed Study}
+\label{sec:speed}
+The flow arm stopped after its 18M evaluation when the debugger intercepted a suspension signal. The recovery checkpoint retained the learner state and screen. The first 17 evaluations accounted for 2.96 of 9.51 hours from launch. Median time between an evaluation and the next checkpoint was 23.04 minutes, followed by 10.48 minutes for evaluation. At this rate a 100M arm would take approximately 56 hours. This estimate assumes the original screen schedule and no early acceptance.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.93\textwidth]{figures/speed-selection}
+\caption{Nominal learner-only selection on identical resets. The single actor and guided ensemble use supervised training. Their results cannot identify the effect of likelihood-based replay admission.}
+\label{fig:otp-speed}
+\end{figure*}
+
+\subsection{Motion and simulation cost}
+Increasing the teacher's unheld translation scale from 0.50 to 0.75 reduced median route length from 590 to 555 controls on the same five native qualification cases. Both completed five routes. A scale of 1.00 completed three. A shorter route still costs 20 physics substeps per command and leaves the online transition budget unchanged. Increasing the physics step to 1\,ms raised measured throughput from 760 to 1354 transitions/s, but all five GPU teacher cases triggered wrist-load guards. We retained the original timing.
+
+\subsection{Online training throughput}
+At 0.5\,ms, batches of 128, 256 and 512 worlds reached 760, 1328 and 2143 transitions/s, respectively. Timed chunks used 8192 transitions and 128 joint updates. We report the median of three warmed measurements for the first two widths and the mean of two for 512. The 512-world variant passed all eight qualification checks. Its teacher completed all five routes on both backends. It retained the expected 12,800 replay rows. This variant scales contact capacity, admission and optimizer updates per vector step while preserving the original rates per transition. Evaluation remains at 128 worlds. The $2.82\times$ throughput ratio measures short training chunks. Convergence and total training time at 512 worlds remain unmeasured.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/termination}
+\caption{Panel A shows baseline cost divided by cost under each exit rule, with 95\% bootstrap intervals clustered by reset family. Panel B estimates control savings from earlier release decisions within each cohort. Labels count later failures among early successes. The flow and free-control cohorts each contain 50 trials. Ratios above one indicate fewer controls per episode.}
+\label{fig:termination}
+\end{figure*}
+
+\subsection{Distilling successful requests}
+We trained three actors from the 70 fitting episodes for 60 epochs using Adam, a learning rate of $3\times10^{-4}$ and batches of 512. The loss combined mean squared error on normalized motion requests and 0.1 times binary cross-entropy on the sign of the gripper request. Seeds 171244--171246 selected epochs 53, 58 and 60 by calibration loss. One actor with a held-motion scale of 0.85 completed 76 selection cases and triggered 22 physical failures.
+
+The final policy averaged projected motion requests and used a majority gripper vote. It incorporated three control rules selected during development. Near the table, X feedback guided the approach toward the median first-grasp X of 89.97\,mm in the fitting episodes. XY motion fell to 25\% during closure. After an executed release, the policy used the median settling request from the last 240 controls of each fitting episode. The policy used no online critic updates, teacher actions at evaluation or changes to the task limits.
+
+
+
+\subsection{Locked learner-only evaluation}
+The ensemble completed 100/100 selection cases (Fig.~\ref{fig:otp-speed}), then 100/100 and 99/100 cases on the two disjoint tests. None of the 300 cases triggered a physical guard. The one miss crossed and released, but the peak sampled cable speed during settling was 20.061\,mm/s against a 20\,mm/s limit. The strict final gate rejected the policy. We kept both the threshold and the locked policy unchanged.
+
+With the existing teacher and replay, fitting took 67.6\,s and the full evaluation took 495.7\,s, including process startup. This 9\,min 23\,s measurement excludes development trials and queue time. The 18M flow screen completed 10\,h 04\,min after launch. These timings describe different training methods at their observed outcomes. Neither reached acceptance.
+
+\section{When Can a Route End Early?}
+\label{sec:termination}
+\subsection{Matched failure and success exits}
+We compared the original endpoint (A), termination after 150\,ms of continuous grasp loss while commanded closed after an established grasp (B), and B with early success (C). C required three consecutive checks 50\,ms apart with valid routing, controlled release, open and unheld history, and a peak sampled cable speed below 20\,mm/s over the preceding 0.5\,s. We ran each condition on 24 identical training resets at each of the 15M, 16M and 18M flow checkpoints from one seed. Condition order was counterbalanced. We measured the policy and physics loop on CPU, excluding simulator construction and host verification.
+
+All three conditions agreed on the six successes and 66 failures. A, B and C consumed 193,340, 112,283 and 111,753 controls, respectively. Summed elapsed times across episodes were 1,639.1, 795.3 and 777.5\,s. B ended 33 lost grasps early and accounted for almost all control savings (Fig.~\ref{fig:termination}). In 1,800 archived learner screens, truncation at confirmed loss would also hide 42 subsequent physical failures. Evaluation must continue to observe these events.
+
+\subsection{GPU timing and policy handoff}
+We interleaved 170 lanes per condition on one 512-world GPU learner, excluding two unmatched lanes. The lanes shared replay and 30 reset families. After 16 initial vector steps, the first 150 teacher-led completions took 140.6\,s in A and B and 111.9\,s in C. Across the entire 774,144-transition pilot including joint training, the three groups completed 721, 719 and 737 episodes. Of 170 baseline episodes spanning the switch to joint training, 30 from five families qualified early and subsequently failed. None of the episodes completed in the short joint phase succeeded. The first-cohort gain of $1.26\times$ therefore overstates the sustained benefit. No grasp-loss exits occurred in this pilot.
+
+\subsection{Is settling necessary?}
+We rescored 100 stored successful teacher trajectories and 200 native training-reset rollouts. We checked every 50\,ms for a valid lift and crossing, a single intersection beyond the 22\,mm far-side margin, controlled release, and 0.5\,s open and unheld. We retained the final jaw and finger-force checks. We compared this rule with C through each recorded endpoint. Both rules stopped counting on confirmed grasp loss.
+
+Without a speed check, median eligibility came 0.55\,s after opening for the teacher and guided ensemble, compared with the fixed 2.55\,s window. All 200 candidates remained routed despite exceeding the speed threshold at eligibility. A cable point subsequently moved as much as 28.3\,mm. Across 50 paired training resets, all executed commands matched through the first opening command. Returning control to the ensemble after opening exposed five later wrist-load failures among 43 candidates. Even C missed all five. At 18M, one of 12 early candidates ended above the speed limit at 40.4\,mm/s. We saw no recrossing among these candidates before recording stopped. Stable geometry alone cannot certify subsequent safe motion.
+
+\subsection{Planned nominal replication}
+We retain full release verification and enable B only in training. This configuration passed all eight qualification checks. The teacher completed five of five routes on each backend. Two warmed GPU chunks averaged 2081 transitions/s ($2.74\times$ the earlier 128-world rate). Each comprised 8192 transitions and 128 updates. These short measurements exclude screening and checkpoint costs. Three categorical DRLR learners with frozen flow admission use seeds 171244--171246, shared fixed cases, 512 training worlds and 128 evaluation worlds. We screen every million transitions up to 20M per seed, rounded to vector steps. The cap extends beyond the previous 18M observation. We will report elapsed time, success and physical failures by seed, and retain the independent final gates. Shortening failures changes replay composition and cumulative step penalties. We will monitor grasp losses for incentives to fail early. Fixed-budget training still processes the same number of transitions. This pilot cannot isolate the effect of B on convergence.
+
+\section{Interpretation}
+The comparison isolates likelihood-based selection at a matched online retention rate. It estimates the fixed task and seed, and the known flow-first ordering can affect compilation and wall time. Episode-level success is reported separately from training-seed replication. Changes in physical failure rates and learner-only success are distinct outcomes. Direct attribution to reduced out-of-distribution action requests would also require measuring the request distribution on learner-only rollouts.
+
+\begin{thebibliography}{4}
+\bibitem{otp} DRL Test Lab, Over-the-Peg DLO routing benchmark, versioned nominal task and machine handoff. \path{docs/over-the-peg.md}.
+\bibitem{chi} C. Chi \emph{et al.}, ``Diffusion policy: Visuomotor policy learning via action diffusion,'' in \emph{Proc. Robotics: Science and Systems}, 2023. \url{https://www.roboticsproceedings.org/rss19/p026.html}
+\bibitem{bellemare} M. G. Bellemare, W. Dabney, and R. Munos, ``A distributional perspective on reinforcement learning,'' in \emph{Proc. ICML}, PMLR 70, 2017, pp. 449--458. \url{https://proceedings.mlr.press/v70/bellemare17a.html}
+\bibitem{dinh} L. Dinh, J. Sohl-Dickstein, and S. Bengio, ``Density estimation using Real NVP,'' in \emph{Proc. ICLR}, 2017. \url{https://arxiv.org/abs/1605.08803}
+\end{thebibliography}
+\end{document}

@@ -17,8 +17,14 @@ from learning.publication.io import read_json
 from learning.reinforcement.supersample import (
     TransitionFlow,
     admission_probability,
+    state_action_features,
     transition_features,
 )
+
+FEATURES = {
+    "transition": (transition_features, 2),
+    "state_action": (state_action_features, 1),
+}
 
 
 def episode_splits(replay, successes, seed):
@@ -93,6 +99,7 @@ def fit_reference_flow(
     observable_dim,
     action_dim,
     replay_width,
+    feature_mode="transition",
 ):
     if output.exists():
         raise FileExistsError(f"Choose a fresh flow artifact path: {output}")
@@ -121,7 +128,8 @@ def fit_reference_flow(
             "Reference replay data differ from the transition feature contract"
         )
     splits, episodes = episode_splits(replay, successes, settings["seed"])
-    features = transition_features(replay, observable_dim, array=np).astype(np.float32)
+    feature_fn, _ = FEATURES[feature_mode]
+    features = feature_fn(replay, observable_dim, array=np).astype(np.float32)
     center = features[splits[0]].mean(axis=0)
     scale = np.maximum(features[splits[0]].std(axis=0), 0.001)
     training, calibration, test = ((features[i] - center) / scale for i in splits)
@@ -161,6 +169,7 @@ def fit_reference_flow(
     metadata = dict(
         version=1,
         reference=reference,
+        feature_mode=feature_mode,
         settings=settings,
         episode_splits=dict(zip(("fit", "calibration", "test"), episodes, strict=True)),
         transition_counts=dict(
@@ -198,15 +207,25 @@ def load_admission(path, *, sha256, bootstrap):
 
 
 def load_reference_admission(
-    path, *, sha256, reference, observable_dim, action_dim, expert_similarity=False
+    path,
+    *,
+    sha256,
+    reference,
+    observable_dim,
+    action_dim,
+    expert_similarity=False,
+    feature_mode="transition",
 ):
     contents = path.read_bytes()
     if hashlib.sha256(contents).hexdigest() != sha256:
         raise ValueError("SuperSample flow content differs from the sweep plan")
     with np.load(io.BytesIO(contents), allow_pickle=False) as archive:
         metadata = validate_flow_metadata(archive, reference)
+        if metadata.get("feature_mode", "transition") != feature_mode:
+            raise ValueError("SuperSample flow feature mode differs from the scorer")
         center, scale, scores = (archive[key] for key in ("center", "scale", "scores"))
-        width = 2 * observable_dim + action_dim
+        feature_fn, observable_copies = FEATURES[feature_mode]
+        width = observable_copies * observable_dim + action_dim
         if (
             center.shape != (width,)
             or scale.shape != center.shape
@@ -226,7 +245,7 @@ def load_reference_admission(
     center, scale, scores = map(jp.asarray, (center, scale, scores))
 
     def probability(transition):
-        values = (transition_features(transition, observable_dim) - center) / scale
+        values = (feature_fn(transition, observable_dim) - center) / scale
         return admission_probability(
             scores, model.apply(params, values), expert_similarity=expert_similarity
         )

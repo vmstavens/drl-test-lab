@@ -1,0 +1,23 @@
+{
+  "experiment": "cooperative_manipulation_v1",
+  "task": "RoutingClipFirmProgressV1",
+  "source_commit": "88b04fd34c7c997727b6da329fab24d549040557",
+  "pilot": {
+    "split": "marl-press-order-pilot",
+    "seed": 17031,
+    "families": 24,
+    "orders": ["together", "A", "B"],
+    "slack_x_m": -0.02
+  },
+  "proposed_learning_comparison": {
+    "status": "design_only",
+    "learner_seeds": [17, 18, 19, 20, 21],
+    "arms": ["joint_ppo", "role_conditioned_mappo"],
+    "actor_input": "routing_clip_local96_progress33_v1",
+    "team_transitions_per_arm_per_seed": 1000000,
+    "selection_cases": 20,
+    "test_cases_per_panel": 100,
+    "minimum_successes_per_panel": 95,
+    "maximum_physics_or_intergripper_failures": 0
+  }
+}

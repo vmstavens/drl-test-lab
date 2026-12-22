@@ -8,6 +8,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PAPERS = {
+    "multi-agent-uclip": (
+        "Does Splitting Control Between Two Grippers "
+        "Improve Cable Seating in a U-Clip?",
+        "22 December 2026",
+    ),
     "dlo": (
         "Value Representation, Policy Architecture, and Replay in DLO Insertion",
         "19 December 2026",
@@ -19,6 +24,10 @@ PAPERS = {
     "dlo-gpu-capacity": (
         "Using GPU Memory Headroom to Reduce Time to Learner-Only Acceptance",
         "20 December 2026",
+    ),
+    "over-the-peg-flow": (
+        "Reference-Likelihood Replay Admission for Over-the-Peg DLO Routing",
+        "22 December 2026",
     ),
 }
 

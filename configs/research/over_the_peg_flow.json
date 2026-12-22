@@ -1,0 +1,12 @@
+{
+  "admitted_per_vector_step": 64,
+  "minimum_weight": 0.1,
+  "flow": {
+    "seed": 171244,
+    "layers": 4,
+    "hidden_width": 64,
+    "epochs": 30,
+    "batch_size": 512,
+    "learning_rate": 0.0003
+  }
+}

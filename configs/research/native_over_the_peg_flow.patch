@@ -1,0 +1,118 @@
+--- a/learning/reinforcement/compiled_drlr.py
++++ b/learning/reinforcement/compiled_drlr.py
+@@ -3304,6 +3304,10 @@
+         )
+         return state, accumulator
+ 
++    def _insert_online_transition(self, state, transition, key):
++        del key
++        return self.replay.insert_internal(state.replay_state, transition)
++
+     def _environment_step(
+         self,
+         state,
+@@ -3636,7 +3640,7 @@
+                 ),
+             },
+         )
+-        replay_state = self.replay.insert_internal(state.replay_state, transition)
++        replay_state = self._insert_online_transition(state, transition, key)
+         if self.freeze_observation_normalizer:
+             normalizer_state = state.normalizer_state
+         else:
+--- a/learning/reinforcement/compiled_peg_drlr.py
++++ b/learning/reinforcement/compiled_peg_drlr.py
+@@ -78,6 +78,13 @@
+                 raise ValueError(
+                     "Reference Monte Carlo labels must be finite and valid"
+                 )
++        self.replay_admission = None
++        if config.get("replay_admission") is not None:
++            from learning.sweeps.otp_flow import PegReplayAdmission
++
++            self.replay_admission = PegReplayAdmission(
++                config["replay_admission"], config["rl"]["num_envs"]
++            )
+         self.dp = dp
+         self.peg_reference = reference
+         # The shared trainer's insertion dataset reader is deliberately bypassed.
+@@ -100,6 +107,20 @@
+             self.rl["batch_size"] * self.rl["reference_replay_fraction"]
+         )
+         return super()._make_replay()
++
++    def _insert_online_transition(self, state, transition, key):
++        admission = self.replay_admission
++        if admission is None:
++            return super()._insert_online_transition(state, transition, key)
++        from learning.reinforcement.dlo_replay_admission import insert_masked
++
++        return jax.lax.cond(
++            state.vector_step < self.warmup_vector_steps,
++            lambda: self.replay.insert_internal(state.replay_state, transition),
++            lambda: insert_masked(
++                self.replay, state.replay_state, transition, admission.mask(key, transition)
++            ),
++        )
+ 
+     def _replay_extra_template(self):
+         extra = (
+--- a/learning/experiments/compiled_peg_scheme.py
++++ b/learning/experiments/compiled_peg_scheme.py
+@@ -301,6 +301,16 @@
+     if rl.get("critic_action_contract") == "requested_v1":
+         result["rl"]["critic_action_contract"] = "requested_v1"
+         result["action"]["id"] = "routing_peg_10ms_requested_tcp_delta_binary_v1"
++    if config.get("replay_admission") is not None:
++        if (
++            config["phase"] not in ("qualify", "phase1")
++            or not rl.get("otp_categorical_critic", False)
++            or rl.get("critic_action_contract") != "requested_v1"
++        ):
++            raise ValueError("Peg replay admission requires the nominal requested-action categorical recipe")
++        result["replay_admission"] = dict(
++            config["replay_admission"], preparation=config["preparation"]
++        )
+     if rl.get("otp_categorical_critic", False):
+         if config.get("critic_regularization") is not None:
+             raise ValueError(
+--- a/learning/experiments/compiled_peg_runtime.py
++++ b/learning/experiments/compiled_peg_runtime.py
+@@ -56,6 +56,10 @@
+     "learning/reinforcement/compiled_peg_drlr.py",
+     "learning/reinforcement/brax_networks.py",
+     "learning/reinforcement/otp_distributional_critic.py",
++    "learning/reinforcement/dlo_replay_admission.py",
++    "learning/reinforcement/supersample.py",
++    "learning/sweeps/otp_flow.py",
++    "learning/sweeps/supersample.py",
+     "learning/reinforcement/peg_history_adaptation.py",
+     "learning/reinforcement/peg_rma.py",
+     "learning/reinforcement/training_logging.py",
+@@ -800,6 +804,7 @@
+                         transitions=step,
+                         vector_steps=int(state.vector_step),
+                         gradient_updates=int(state.gradient_updates),
++                        online_replay_size=int(t.replay.size(state.replay_state)),
+                         warmup=before < warmup,
+                         transitions_per_second=count * t.num_envs / max(seconds, 1e-9),
+                         stage=stage["index"],
+--- a/learning/experiments/fast_peg_qualification.py
++++ b/learning/experiments/fast_peg_qualification.py
+@@ -233,6 +233,16 @@
+                     / seconds,
+                 )
+             )
++        if trainer.replay_admission is not None:
++            expected = env.num_envs + 3 * c["chunk_vector_steps"] * trainer.replay_admission.count
++            actual = int(trainer.replay.size(learner.replay_state))
++            result["measurements"]["replay_admission"] = dict(
++                mode=config["replay_admission"]["mode"],
++                flow_sha256=config["replay_admission"].get("sha256"),
++                expected=expected,
++                actual=actual,
++            )
++            result["checks"]["replay_admission"] = actual == expected
+         result["measurements"]["fused_learner_samples"] = samples
+         result["checks"]["fused_learner"] = True
+         result["checks"]["reference_replay"] = (
