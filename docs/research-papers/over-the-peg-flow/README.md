@@ -387,3 +387,53 @@ averaged 2,081 transitions/s, 2.74× the earlier 128-world rate. This is a
 separate measurement from the width-only benchmark. The
 [prepared manifest](../../../runs/otp-nominal-early/nominal-sweep.json)
 records all three commands and the qualification digest.
+
+### Early rejection during checkpoint selection, 22 December 2026
+
+[Section VI and Figure 4](paper.pdf#page=5) measure the evaluation bottleneck.
+Selection still begins with 100 learner-only cases at each million-transition
+boundary. A verified physical guard or six verified failures suffice to reject
+a checkpoint. The first can violate the safety gate and the second leaves at
+most 94 successes. Partial records cannot grant eligibility or provide an
+estimated panel success rate. The [sweep guide](../../over-the-peg-experiments.md#stopping-a-selection-screen-after-decisive-failures)
+documents the exhaustive audits and output layout.
+
+| Comparison across 18 saved checkpoints | Vector controls from archived outcomes | Time |
+| --- | ---: | ---: |
+| Historical exhaustive evaluation | 63,000 | 188.1 min |
+| Early rejection enabled at every screen | 10,587 | 40.9 min |
+| Early rejection with 5M, 10M and 15M audits | 16,287 | 49.1 min projected |
+
+The controls column applies each rule retrospectively to the same archived
+outcomes. The timing column compares historical checkpoint-to-summary file
+timestamps with independent RTX 4090 replay calls, including native validation
+and the first runner compilation. Actor loading, environment creation and
+training checkpoint writes were outside the replay timer. The last row
+substitutes archived full times at all three audit boundaries. Each campaign
+represents one learner seed. All 18 checkpoints failed the original screen
+and all were again rejected. Fifteen replay calls stopped early, with median
+time 11.1 s. The remaining three took 633–648 s each. Individual trajectories
+differed, including the case responsible for the first guard. A partial screen
+can conceal additional failures. Never combine partial counts with panel rates.
+
+The prepared three-seed configuration passed all eight qualification checks.
+Its two warm learner samples reached 2,084.6 and 2,084.2 transitions/s.
+A separate 96-control probe of the 4M actor found that the original loop
+itself first triggered a guard at control 16 in one run and 14 in another.
+The audit and early-exit variants both triggered it at 15. Initial action
+requests were identical. Matching decisions do not imply identical trajectories.
+
+Using the 2,081 transitions/s pilot and these costs gives 3.67–3.84 h per
+20M seed in two illustrative scenarios. Both charge the last screen as a
+full audit. They use 11.1 s and 628.65 s, respectively, for the unobserved
+19M screen. These are scenario estimates. They exclude training startup,
+checkpoint I/O and final tests. A policy that avoids guards but times out
+can still incur the original 6.16 h estimate. Convergence remains unmeasured.
+
+Recompute controls with
+`.venv/bin/python docs/research-papers/over-the-peg-flow/audit_selection.py`.
+Rebuild Figure 4 with
+`.venv/bin/python docs/research-papers/over-the-peg-flow/plot_selection.py`.
+The figure requires the original timestamps and
+[local replay records](../../../runs/otp-screen-study/trial). No run data
+or model weights are part of the manuscript.

@@ -105,8 +105,33 @@ We rescored 100 stored successful teacher trajectories and 200 native training-r
 
 Without a speed check, median eligibility came 0.55\,s after opening for the teacher and guided ensemble, compared with the fixed 2.55\,s window. All 200 candidates remained routed despite exceeding the speed threshold at eligibility. A cable point subsequently moved as much as 28.3\,mm. Across 50 paired training resets, all executed commands matched through the first opening command. Returning control to the ensemble after opening exposed five later wrist-load failures among 43 candidates. Even C missed all five. At 18M, one of 12 early candidates ended above the speed limit at 40.4\,mm/s. We saw no recrossing among these candidates before recording stopped. Stable geometry alone cannot certify subsequent safe motion.
 
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/selection-cost}
+\caption{Checkpoint selection on the 18 archived flow actors. Panel A compares original full screens with separately timed GPU replays. Panel B substitutes original costs at the three scheduled audits. It estimates the cost of the new schedule on these actors.}
+\label{fig:screen-cost}
+\end{figure*}
+
 \subsection{Planned nominal replication}
 We retain full release verification and enable B only in training. This configuration passed all eight qualification checks. The teacher completed five of five routes on each backend. Two warmed GPU chunks averaged 2081 transitions/s ($2.74\times$ the earlier 128-world rate). Each comprised 8192 transitions and 128 updates. These short measurements exclude screening and checkpoint costs. Three categorical DRLR learners with frozen flow admission use seeds 171244--171246, shared fixed cases, 512 training worlds and 128 evaluation worlds. We screen every million transitions up to 20M per seed, rounded to vector steps. The cap extends beyond the previous 18M observation. We will report elapsed time, success and physical failures by seed, and retain the independent final gates. Shortening failures changes replay composition and cumulative step penalties. We will monitor grasp losses for incentives to fail early. Fixed-budget training still processes the same number of transitions. This pilot cannot isolate the effect of B on convergence.
+
+\section{Early Rejection of Learner Checkpoints}
+\subsection{Decision rule}
+Selection requires at least 95 successes in 100 cases with zero physical or validity failures. We keep all 100 resets in the same 128-world batch. At each control boundary we count completed failures among distinct real lanes. The first terminal physical guard or the sixth unsuccessful completion makes acceptance impossible. A repeated padding lane never supplies this evidence. We independently verify the decisive trajectory or six failed trajectories using the native host checks. A disagreement aborts evaluation. This rule cannot accept an actor early.
+
+We retain exhaustive selection every fifth million-transition screen, at the budget boundary, and whenever acceptance remains possible. Only complete panels contribute success rates. Rejection records retain the checkpoint and supporting cases. Final evaluation, release verification, training actions and optimizer schedules are unchanged.
+
+\subsection{Retrospective cost and GPU replay}
+On 18 archived flow checkpoints, at least one lane per screen reached the 3500-control horizon. Their 63,000 vector controls would have fallen to 10,587 with rejection enabled at every screen or 16,287 with the periodic audits ($74.1\%$ fewer). The 18M checkpoint was an intermediate screen under the planned 20M budget. All 18 original decisions were negative. This audit cannot estimate sensitivity on successful actors.
+
+We replayed each saved actor on the same ordered families with early rejection enabled throughout. Fifteen screens stopped on a guard (median 11.1\,s). The 3M, 5M and 10M actors required all 100 host checks. All 18 checkpoints were rejected, including the three exhaustive replays. Several individual guard codes and terminal steps differed from the archive. At 10M the archived run recorded one physical failure and the replay recorded none. Both had zero successes.
+
+We also repeated the first 96 controls of the 4M actor on the same GPU. Two runs of the original loop first triggered a guard at controls 16 and 14. The audit and early-exit loops both detected it at control 15. Initial action requests agreed exactly. Variation within the original loop limits attribution of trajectory differences to the optimization.
+
+The original checkpoint-to-summary intervals totaled 188.1\,min. The replay calls took 40.9\,min including the first compilation and native validation, excluding environment construction, actor loading and training checkpoint I/O. Substituting archived costs for the 5M, 10M and 15M audits gives 49.1\,min, a projected 73.9\% reduction (Fig.~\ref{fig:screen-cost}). The timing boundaries differ, and the two campaigns were run separately. The projection is sensitive to how frequently future actors trigger guards. A near-passing policy may require exhaustive evaluation every time.
+
+\subsection{Illustrative training budget}
+At 2081 transitions/s, collecting 20M transitions takes 2.67 hours. Charging 49.1 minutes for the first 18 screens, 10.48 minutes for the final audit, and either 11.1 seconds or 10.48 minutes for the 19M screen gives 3.67 or 3.84 hours per seed. Exhaustive screening at the original median gives 6.16 hours. These scenarios omit startup, training checkpoint costs and final panels. They assume the historical failure pattern recurs. Neither measures convergence.
 
 \section{Interpretation}
 The comparison isolates likelihood-based selection at a matched online retention rate. It estimates the fixed task and seed, and the known flow-first ordering can affect compilation and wall time. Episode-level success is reported separately from training-seed replication. Changes in physical failure rates and learner-only success are distinct outcomes. Direct attribution to reduced out-of-distribution action requests would also require measuring the request distribution on learner-only rollouts.
