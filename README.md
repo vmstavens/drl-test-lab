@@ -183,6 +183,10 @@ thin Hydra launchers; `configs/` contains the versioned experiment recipe.
 The [additional methods index](notes/README.md) tracks SuperMimic, a prepared
 [DRLR critic ablation](docs/methods/drlr-critic-ablation.md), and SuperSample.
 The experiments share the baseline simulation contracts and evaluation tools.
+The separate [over-the-peg routing handoff](docs/over-the-peg.md) documents
+the task and how to fetch and qualify its pinned experiment on another machine.
+The [U-clip routing guide](docs/u-clip.md) covers the separate physical two-gripper
+task and its diffusion-policy study.
 Another implemented track is
 [SuperMimic-style learned dynamics and analytic policy gradients](docs/methods/supermimic.md),
 including simulator/model PPO comparisons, LEAP hand benchmarks, and separate

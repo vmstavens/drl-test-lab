@@ -1,0 +1,2 @@
+artifacts/over-the-peg/*.bundle filter=lfs diff=lfs merge=lfs -text
+artifacts/over-the-peg/*.tar.gz filter=lfs diff=lfs merge=lfs -text
